@@ -33,7 +33,7 @@ jobs:
       # wrote another ~12 MB private copy against the repository's 10 GB quota.
       # Restoring the entry also costs about as long as the install it skips.
       - name: Install Commitlint
-        run: npm i -D @commitlint/cli@${{ env.COMMITLINT_CLI_VERSION }} @commitlint/config-conventional @commitlint/types
+        run: npm i -D @commitlint/cli@${{ env.COMMITLINT_CLI_VERSION }} @commitlint/config-conventional@${{ env.COMMITLINT_CLI_VERSION }} @commitlint/types@${{ env.COMMITLINT_CLI_VERSION }}
 
       - name: Lint PR title (conventional commit)
         env:
