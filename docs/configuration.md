@@ -70,8 +70,22 @@ match the versions the generated code is built and tested against.
 The set is per generated file. For example, a models-only file typically needs
 only `serde`; an axum server also needs `axum`, `http`, and (with query or cookie
 parameters) `axum-extra`; a `reqwest` client needs `reqwest`, `percent-encoding`,
-and, for form responses, `serde_urlencoded`. `chrono`, `uuid`, and `serde_json`
+and, for form responses, `serde_urlencoded`. `jiff`, `uuid`, and `serde_json`
 are added when the schemas use dates, UUIDs, or free-form values.
+
+A string with `format: date` becomes `FullDate`. The generator emits this type
+in the file and reserves its name only when a schema or parameter uses a date.
+`FullDate` wraps `jiff::civil::Date`, and it reads and writes only the form
+`YYYY-MM-DD`. It rejects a date-time such as `2024-02-29T10:00:00Z`. It
+implements `Deref`, `Display`, and `FromStr`, and it converts to and from
+`jiff::civil::Date` with `From`.
+
+A string with `format: date-time` becomes `jiff::Timestamp`. It reads RFC 3339
+text with any offset and writes it in UTC, for example `2024-02-29T21:30:00.5Z`.
+It rejects instants late on 9999-12-31 UTC, such as `9999-12-31T23:59:59Z`.
+
+The generated code needs `jiff` with the features `std` and `serde`. It does not
+need the default features of `jiff`.
 
 ### `output-options`
 

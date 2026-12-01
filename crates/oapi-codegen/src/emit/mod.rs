@@ -113,7 +113,7 @@ pub fn emit_module(module: &Module, server_urls: Option<&ServerUrls>) -> Result<
     // No service, so no direction to narrow the serde traits by, and every model
     // keeps both. The foreign narrowing does apply: a trait a foreign type lacks
     // is unsatisfiable whichever direction the data flows.
-    let mut items = module_items(module, &usage::models_only_derives(module), false)?;
+    let mut items = module_items(module, &usage::models_only_derives(module), false, false)?;
     items.extend(server_url_items(server_urls)?);
     return render(&items);
 }
@@ -202,10 +202,16 @@ pub struct ReservedTypeName {
 /// whose generated name matches one of these will produce a duplicate item, so
 /// [`crate::lower::check_type_name_collisions`] rejects it up front.
 pub fn reserved_type_names(targets: Targets) -> Vec<ReservedTypeName> {
-    let mut names = vec![ReservedTypeName {
-        name: "Nullable",
-        description: "nullable JSON value",
-    }];
+    let mut names = vec![
+        ReservedTypeName {
+            name: "Nullable",
+            description: "nullable JSON value",
+        },
+        ReservedTypeName {
+            name: FULL_DATE_NAME,
+            description: "`format: date` type",
+        },
+    ];
     if targets.server {
         names.push(ReservedTypeName {
             name: axum::API_TRAIT_NAME,
@@ -242,7 +248,12 @@ pub fn emit_flat(
 ) -> Result<String> {
     let derives = usage::model_derives(module, service, targets);
     let foreign = usage::foreign_resolver(module);
-    let mut items = module_items(module, &derives, uses_nullable(module, Some(service)))?;
+    let mut items = module_items(
+        module,
+        &derives,
+        uses_nullable(module, Some(service)),
+        uses_full_date(module, Some(service)),
+    )?;
     items.extend(server_url_items(server_urls)?);
     for operation in &service.operations {
         items.extend(operation::emit_operation_types(operation, targets, &foreign)?);
@@ -271,9 +282,10 @@ fn module_items(
     module: &Module,
     derives: &HashMap<String, ModelDerives>,
     service_nullable: bool,
+    service_full_date: bool,
 ) -> Result<Vec<TokenStream>> {
     let mut items = Vec::with_capacity(module.items.len());
-    if service_nullable || module.items.iter().any(item_uses_nullable) {
+    if service_nullable || uses_nullable(module, None) {
         items.push(quote! {
         /// A present JSON value, including explicit null.
         #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize)]
@@ -340,6 +352,9 @@ fn module_items(
         }
         });
     }
+    if service_full_date || uses_full_date(module, None) {
+        items.push(full_date_item());
+    }
     for item in &module.items {
         let set = derives.get(item.name()).copied().unwrap_or_else(ModelDerives::both);
         items.push(models::emit_item(item, set)?);
@@ -347,58 +362,178 @@ fn module_items(
     return Ok(items);
 }
 
-pub(crate) fn uses_nullable(module: &Module, service: Option<&Service>) -> bool {
-    use crate::ir::RequestPayload;
-    use crate::ir::ResponseBody;
+/// The name of the generated `format: date` type.
+pub const FULL_DATE_NAME: &str = "FullDate";
 
-    return module.items.iter().any(item_uses_nullable)
-        || service.is_some_and(|service| {
-            return service.operations.iter().any(|operation| {
-                let request = match &operation.request {
-                    Some(RequestPayload::Single(body)) => type_uses_nullable(&body.ty),
-                    Some(RequestPayload::Negotiated(body)) => body
-                        .variants
-                        .iter()
-                        .any(|variant| return type_uses_nullable(&variant.body.ty)),
-                    _ => false,
-                };
-                return request
-                    || operation.responses.iter().any(|response| {
-                        return match &response.body {
-                            Some(ResponseBody::Single(body)) => type_uses_nullable(&body.ty),
-                            Some(ResponseBody::Negotiated(body)) => body
-                                .variants
-                                .iter()
-                                .any(|variant| return type_uses_nullable(&variant.body.ty)),
-                            None => false,
-                        };
+/// The `format: date` type. `jiff::civil::Date` also reads a full date-time and
+/// drops the time, so this type accepts only the RFC 3339 `full-date` text.
+fn full_date_item() -> TokenStream {
+    return quote! {
+        /// A calendar date that reads and writes only the RFC 3339 `full-date` form, `YYYY-MM-DD`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct FullDate {
+            date: jiff::civil::Date,
+        }
+
+        impl ::core::str::FromStr for FullDate {
+            type Err = jiff::Error;
+
+            fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+                let bytes = text.as_bytes();
+                let full_date = bytes.len() == 10
+                    && bytes.iter().enumerate().all(|(index, byte)| {
+                        return if index == 4 || index == 7 { *byte == b'-' } else { byte.is_ascii_digit() };
                     });
-            });
+                if !full_date {
+                    return Err(jiff::Error::from_args(format_args!(
+                        "expected a date in the form YYYY-MM-DD"
+                    )));
+                }
+                return text.parse().map(|date| return Self { date });
+            }
+        }
+
+        impl ::core::fmt::Display for FullDate {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                return ::core::fmt::Display::fmt(&self.date, formatter);
+            }
+        }
+
+        impl ::core::ops::Deref for FullDate {
+            type Target = jiff::civil::Date;
+
+            fn deref(&self) -> &Self::Target {
+                return &self.date;
+            }
+        }
+
+        impl ::core::convert::From<jiff::civil::Date> for FullDate {
+            fn from(date: jiff::civil::Date) -> Self {
+                return Self { date };
+            }
+        }
+
+        impl ::core::convert::From<FullDate> for jiff::civil::Date {
+            fn from(date: FullDate) -> Self {
+                return date.date;
+            }
+        }
+
+        impl serde::Serialize for FullDate {
+            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                return serializer.collect_str(&self.date);
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for FullDate {
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+                return text.parse().map_err(serde::de::Error::custom);
+            }
+        }
+    };
+}
+
+pub(crate) fn uses_nullable(module: &Module, service: Option<&Service>) -> bool {
+    return uses_type(module, service, &|ty| return matches!(ty, RustType::Nullable(_)));
+}
+
+pub(crate) fn uses_full_date(module: &Module, service: Option<&Service>) -> bool {
+    return uses_type(module, service, &|ty| return matches!(ty, RustType::Date));
+}
+
+fn uses_type(module: &Module, service: Option<&Service>, wanted: &dyn Fn(&RustType) -> bool) -> bool {
+    return module.items.iter().any(|item| return item_uses(item, wanted))
+        || service.is_some_and(|service| {
+            return service
+                .operations
+                .iter()
+                .any(|operation| return operation_uses(operation, wanted));
         });
 }
 
-fn item_uses_nullable(item: &crate::ir::Item) -> bool {
+fn operation_uses(operation: &crate::ir::Operation, wanted: &dyn Fn(&RustType) -> bool) -> bool {
+    use crate::ir::RequestPayload;
+    use crate::ir::ResponseBody;
+
+    let negotiated = |body: &NegotiatedBody| {
+        return body
+            .variants
+            .iter()
+            .any(|variant| return type_uses(&variant.body.ty, wanted));
+    };
+    let params = operation
+        .path_params
+        .iter()
+        .any(|param| return type_uses(&param.ty, wanted))
+        || operation.query.as_ref().is_some_and(|query| {
+            return query.fields.iter().any(|field| return type_uses(&field.ty, wanted));
+        })
+        || operation.headers.as_ref().is_some_and(|headers| {
+            return headers.params.iter().any(|param| return type_uses(&param.ty, wanted));
+        })
+        || operation.cookies.as_ref().is_some_and(|cookies| {
+            return cookies.params.iter().any(|param| return type_uses(&param.ty, wanted));
+        });
+    let request = match &operation.request {
+        Some(RequestPayload::Single(body)) => type_uses(&body.ty, wanted),
+        Some(RequestPayload::Negotiated(body)) => negotiated(body),
+        Some(RequestPayload::Multipart(multipart)) => {
+            multipart.fields.iter().any(|field| return type_uses(&field.ty, wanted))
+        }
+        None => false,
+    };
+    return params
+        || request
+        || operation.responses.iter().any(|response| {
+            let body = match &response.body {
+                Some(ResponseBody::Single(body)) => type_uses(&body.ty, wanted),
+                Some(ResponseBody::Negotiated(body)) => negotiated(body),
+                None => false,
+            };
+            return body
+                || response
+                    .headers
+                    .iter()
+                    .any(|header| return type_uses(&header.ty, wanted));
+        });
+}
+
+fn item_uses(item: &crate::ir::Item, wanted: &dyn Fn(&RustType) -> bool) -> bool {
     return match item {
         crate::ir::Item::Struct(value) => {
-            value.fields.iter().any(|field| return type_uses_nullable(&field.ty))
-                || value.additional_properties.as_ref().is_some_and(type_uses_nullable)
+            value.fields.iter().any(|field| return type_uses(&field.ty, wanted))
+                || value
+                    .additional_properties
+                    .as_ref()
+                    .is_some_and(|ty| return type_uses(ty, wanted))
         }
-        crate::ir::Item::Alias(value) => type_uses_nullable(&value.ty),
+        crate::ir::Item::Alias(value) => type_uses(&value.ty, wanted),
         crate::ir::Item::Enum(value) => match &value.kind {
             crate::ir::EnumKind::Union(variants) => {
-                variants.iter().any(|variant| return type_uses_nullable(&variant.ty))
+                variants.iter().any(|variant| return type_uses(&variant.ty, wanted))
             }
             _ => false,
         },
     };
 }
 
-fn type_uses_nullable(ty: &RustType) -> bool {
+fn type_uses(ty: &RustType, wanted: &dyn Fn(&RustType) -> bool) -> bool {
+    if wanted(ty) {
+        return true;
+    }
     return match ty {
-        RustType::Nullable(_) => true,
-        RustType::Vec(inner) | RustType::Map(inner) | RustType::Option(inner) | RustType::Boxed(inner) => {
-            type_uses_nullable(inner)
-        }
+        RustType::Vec(inner)
+        | RustType::Map(inner)
+        | RustType::Option(inner)
+        | RustType::Nullable(inner)
+        | RustType::Boxed(inner) => type_uses(inner, wanted),
         _ => false,
     };
 }
@@ -474,8 +609,8 @@ pub(crate) fn emit_type(ty: &RustType) -> Result<TokenStream> {
         RustType::F64 => quote! { f64 },
         RustType::String => quote! { String },
         RustType::Value => quote! { serde_json::Value },
-        RustType::Date => quote! { chrono::NaiveDate },
-        RustType::DateTime => quote! { chrono::DateTime<chrono::Utc> },
+        RustType::Date => quote! { FullDate },
+        RustType::DateTime => quote! { jiff::Timestamp },
         RustType::Uuid => quote! { uuid::Uuid },
         RustType::Bytes => quote! { Vec<u8> },
         RustType::Vec(inner) => {

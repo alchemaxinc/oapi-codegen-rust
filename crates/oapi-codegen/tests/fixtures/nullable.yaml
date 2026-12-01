@@ -91,6 +91,10 @@ components:
           type: string
           format: date-time
           nullable: true
+        renewed_on:
+          type: string
+          format: date
+          nullable: true
         nickname:
           type: string
         plain:

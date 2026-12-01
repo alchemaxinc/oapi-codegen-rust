@@ -9,6 +9,75 @@
     reason = "generated code, not first-party source"
 )]
 
+/// A calendar date that reads and writes only the RFC 3339 `full-date` form, `YYYY-MM-DD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FullDate {
+    date: jiff::civil::Date,
+}
+impl ::core::str::FromStr for FullDate {
+    type Err = jiff::Error;
+    fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+        let bytes = text.as_bytes();
+        let full_date = bytes.len() == 10
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| {
+                    return if index == 4 || index == 7 {
+                        *byte == b'-'
+                    } else {
+                        byte.is_ascii_digit()
+                    };
+                });
+        if !full_date {
+            return Err(
+                jiff::Error::from_args(
+                    format_args!("expected a date in the form YYYY-MM-DD"),
+                ),
+            );
+        }
+        return text.parse().map(|date| return Self { date });
+    }
+}
+impl ::core::fmt::Display for FullDate {
+    fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        return ::core::fmt::Display::fmt(&self.date, formatter);
+    }
+}
+impl ::core::ops::Deref for FullDate {
+    type Target = jiff::civil::Date;
+    fn deref(&self) -> &Self::Target {
+        return &self.date;
+    }
+}
+impl ::core::convert::From<jiff::civil::Date> for FullDate {
+    fn from(date: jiff::civil::Date) -> Self {
+        return Self { date };
+    }
+}
+impl ::core::convert::From<FullDate> for jiff::civil::Date {
+    fn from(date: FullDate) -> Self {
+        return date.date;
+    }
+}
+impl serde::Serialize for FullDate {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        return serializer.collect_str(&self.date);
+    }
+}
+impl<'de> serde::Deserialize<'de> for FullDate {
+    fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        return text.parse().map_err(serde::de::Error::custom);
+    }
+}
+
 #[derive(serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum Scalars {
@@ -86,8 +155,8 @@ impl<'de> serde::Deserialize<'de> for Scalars {
 #[derive(serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum Formats {
-    Date(chrono::NaiveDate),
-    DateTime(chrono::DateTime<chrono::Utc>),
+    Date(FullDate),
+    DateTime(jiff::Timestamp),
     Uuid(uuid::Uuid),
 }
 impl<'de> serde::Deserialize<'de> for Formats {
@@ -98,7 +167,7 @@ impl<'de> serde::Deserialize<'de> for Formats {
             deserializer,
         )?;
         let mut selected = ::std::option::Option::None;
-        if let ::std::result::Result::Ok(payload) = <chrono::NaiveDate as serde::Deserialize>::deserialize(
+        if let ::std::result::Result::Ok(payload) = <FullDate as serde::Deserialize>::deserialize(
             &value,
         ) {
             if selected.is_some() {
@@ -108,9 +177,9 @@ impl<'de> serde::Deserialize<'de> for Formats {
             }
             selected = ::std::option::Option::Some(Self::Date(payload));
         }
-        if let ::std::result::Result::Ok(payload) = <chrono::DateTime<
-            chrono::Utc,
-        > as serde::Deserialize>::deserialize(&value) {
+        if let ::std::result::Result::Ok(payload) = <jiff::Timestamp as serde::Deserialize>::deserialize(
+            &value,
+        ) {
             if selected.is_some() {
                 return ::std::result::Result::Err(
                     serde::de::Error::custom("oneOf matched multiple Rust alternatives"),

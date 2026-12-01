@@ -15,3 +15,6 @@ pub use get_order::*;
 #[path = "operations/replace_order.rs"]
 mod replace_order;
 pub use replace_order::*;
+#[path = "operations/list_orders_by_day.rs"]
+mod list_orders_by_day;
+pub use list_orders_by_day::*;

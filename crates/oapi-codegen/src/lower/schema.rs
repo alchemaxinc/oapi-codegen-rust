@@ -1569,8 +1569,8 @@ components:
             "{PREAMBLE}    Thing:\n      type: object\n      required: [day, at, id, blob, big]\n      properties:\n        day:\n          type: string\n          format: date\n        at:\n          type: string\n          format: date-time\n        id:\n          type: string\n          format: uuid\n        blob:\n          type: string\n          format: byte\n        big:\n          type: integer\n          format: int64\n"
         );
         let out = emit_yaml(&yaml);
-        assert!(out.contains("pub day: chrono::NaiveDate"), "{out}");
-        assert!(out.contains("pub at: chrono::DateTime<chrono::Utc>"), "{out}");
+        assert!(out.contains("pub day: FullDate"), "{out}");
+        assert!(out.contains("pub at: jiff::Timestamp"), "{out}");
         assert!(out.contains("pub id: uuid::Uuid"), "{out}");
         assert!(out.contains("pub blob: Vec<u8>"), "{out}");
         assert!(out.contains("pub big: i64"), "{out}");

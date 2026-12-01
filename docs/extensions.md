@@ -77,8 +77,8 @@ satisfy costs a build.
 
 An absent `x-rust-derive` claims all three traits. That keeps the output of every
 specification written before this key identical, and it is right most of the
-time. `uuid::Uuid`, the `chrono` types, and a typical hand-written domain type
-all derive the three. An empty list claims none of them.
+time. `uuid::Uuid`, `jiff::Timestamp`, the generated `FullDate`, and a typical
+hand-written domain type all derive the three. An empty list claims none of them.
 
 The key accepts only `Debug`, `Clone`, and `PartialEq`. Any other name is an
 error. A misspelled name that the generator ignored would claim nothing and give

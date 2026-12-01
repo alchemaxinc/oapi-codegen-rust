@@ -18,6 +18,9 @@ use get_order::get_order_handler;
 #[path = "server/replace_order.rs"]
 mod replace_order;
 use replace_order::replace_order_handler;
+#[path = "server/list_orders_by_day.rs"]
+mod list_orders_by_day;
+use list_orders_by_day::list_orders_by_day_handler;
 
 /// Server behaviour: implement one method per operation.
 pub trait Api: Clone + Send + Sync + 'static {
@@ -32,6 +35,13 @@ pub trait Api: Clone + Send + Sync + 'static {
         order_id: String,
         body: Order,
     ) -> impl std::future::Future<Output = ReplaceOrderResponse> + Send;
+    /// List the orders placed on one day.
+    fn list_orders_by_day(
+        &self,
+        day: FullDate,
+        query: ListOrdersByDayQuery,
+        headers: ListOrdersByDayHeaders,
+    ) -> impl std::future::Future<Output = ListOrdersByDayResponse> + Send;
 }
 
 /// Build an axum `Router` that dispatches each route to `api`.
@@ -40,6 +50,10 @@ pub fn router<T: Api>(api: T) -> axum::Router {
         .route(
             "/orders/{orderId}",
             axum::routing::get(get_order_handler::<T>).put(replace_order_handler::<T>),
+        )
+        .route(
+            "/orders/by-day/{day}",
+            axum::routing::get(list_orders_by_day_handler::<T>),
         )
         .with_state(api)
 }
