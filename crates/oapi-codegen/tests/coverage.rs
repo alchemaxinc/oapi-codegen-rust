@@ -2259,7 +2259,7 @@ fn dependency_report_reflects_generated_output() {
     const KNOWN: &[&str] = &[
         "serde",
         "serde_json",
-        "chrono",
+        "jiff",
         "uuid",
         "http",
         "axum",
@@ -2388,11 +2388,13 @@ fn declares_type(generated: &str, name: &str) -> bool {
 fn reserved_names_are_declared_in_combined_output() {
     let dir = tests_dir();
     let fixture = dir.join("fixtures").join("nullable.yaml");
-    let generated =
+    let mut generated =
         oapi_codegen::generate(&fixture, &combined_config()).expect("generating combined server+client output failed");
     assert!(generated.contains("DirectionalValueRequest"));
     assert!(generated.contains("DirectionalValueResponse"));
     assert!(!generated.contains("struct Account"));
+    let dates = dir.join("fixtures").join("combined_server_client.yaml");
+    generated.push_str(&oapi_codegen::generate(&dates, &combined_config()).expect("generating dated output failed"));
     let targets = oapi_codegen::emit::Targets {
         server: true,
         client: true,
@@ -2419,7 +2421,7 @@ fn combined_generated_tests_cover_combined_fixtures() {
 }
 
 /// Every supported generated file must be a module of `tests/generated.rs` so its
-/// emitted code is type-checked against real serde/chrono/uuid.
+/// emitted code is type-checked against real serde/jiff/uuid.
 ///
 /// `#[path]` and not `include!`, because a generated file opens with an inner
 /// attribute and `include!` cannot carry one.

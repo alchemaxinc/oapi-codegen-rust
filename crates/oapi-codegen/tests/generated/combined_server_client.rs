@@ -9,6 +9,90 @@
     reason = "generated code, not first-party source"
 )]
 
+/// A calendar date that reads and writes only the RFC 3339 `full-date` form, `YYYY-MM-DD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FullDate {
+    date: jiff::civil::Date,
+}
+impl ::core::default::Default for FullDate {
+    fn default() -> Self {
+        return Self {
+            date: jiff::civil::date(1970, 1, 1),
+        };
+    }
+}
+impl ::core::str::FromStr for FullDate {
+    type Err = jiff::Error;
+    fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+        let bytes = text.as_bytes();
+        let full_date = bytes.len() == 10
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| {
+                    return if index == 4 || index == 7 {
+                        *byte == b'-'
+                    } else {
+                        byte.is_ascii_digit()
+                    };
+                });
+        if !full_date {
+            return Err(
+                jiff::Error::from_args(
+                    format_args!("expected a date in the form YYYY-MM-DD"),
+                ),
+            );
+        }
+        return text.parse().map(|date| return Self { date });
+    }
+}
+impl ::core::fmt::Display for FullDate {
+    fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        return ::core::fmt::Display::fmt(&self.date, formatter);
+    }
+}
+impl ::core::ops::Deref for FullDate {
+    type Target = jiff::civil::Date;
+    fn deref(&self) -> &Self::Target {
+        return &self.date;
+    }
+}
+impl ::core::convert::TryFrom<jiff::civil::Date> for FullDate {
+    type Error = jiff::Error;
+    fn try_from(date: jiff::civil::Date) -> ::core::result::Result<Self, Self::Error> {
+        if !(0..=9999).contains(&date.year()) {
+            return Err(
+                jiff::Error::from_args(
+                    format_args!("expected a year between 0000 and 9999"),
+                ),
+            );
+        }
+        return Ok(Self { date });
+    }
+}
+impl ::core::convert::From<FullDate> for jiff::civil::Date {
+    fn from(date: FullDate) -> Self {
+        return date.date;
+    }
+}
+impl serde::Serialize for FullDate {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        return serializer.collect_str(&self.date);
+    }
+}
+impl<'de> serde::Deserialize<'de> for FullDate {
+    fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        return text.parse().map_err(serde::de::Error::custom);
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Order {
     pub id: String,
@@ -49,6 +133,78 @@ pub enum ReplaceOrderResponse {
     Ok(Order),
 }
 
+#[derive(serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct ListOrdersByDayQuery {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ListOrdersByDayQuery::validate_until",
+        default
+    )]
+    pub until: Option<FullDate>,
+}
+impl ListOrdersByDayQuery {
+    /// The rules the document gives `until`, checked on the way in.
+    fn validate_until<'de, D>(
+        deserializer: D,
+    ) -> ::core::result::Result<Option<FullDate>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Some(<FullDate as serde::Deserialize>::deserialize(deserializer)?);
+        return Ok(value);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ListOrdersByDayHeaders {
+    pub x_as_of: Option<FullDate>,
+}
+
+/// List the orders placed on one day.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListOrdersByDayResponse {
+    /// The orders placed on that day.
+    Ok { body: Vec<Order>, x_generated_on: FullDate },
+}
+
+impl<S> axum::extract::FromRequestParts<S> for ListOrdersByDayHeaders
+where
+    S: Send + Sync,
+{
+    type Rejection = (axum::http::StatusCode, String);
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let x_as_of = match parts.headers.get("X-As-Of") {
+            Some(value) => {
+                let text = match value.to_str() {
+                    Ok(text) => text,
+                    Err(_) => {
+                        return Err((
+                            axum::http::StatusCode::BAD_REQUEST,
+                            "header `X-As-Of` is not valid text".to_owned(),
+                        ));
+                    }
+                };
+                Some(
+                    match text.trim().parse::<FullDate>() {
+                        Ok(parsed) => parsed,
+                        Err(_) => {
+                            return Err((
+                                axum::http::StatusCode::BAD_REQUEST,
+                                "header `X-As-Of` has an invalid value".to_owned(),
+                            ));
+                        }
+                    },
+                )
+            }
+            None => None,
+        };
+        return Ok(Self { x_as_of });
+    }
+}
+
 /// Server behaviour: implement one method per operation.
 pub trait Api: Clone + Send + Sync + 'static {
     /// Fetch a single order by identifier.
@@ -62,6 +218,13 @@ pub trait Api: Clone + Send + Sync + 'static {
         order_id: String,
         body: Order,
     ) -> impl std::future::Future<Output = ReplaceOrderResponse> + Send;
+    /// List the orders placed on one day.
+    fn list_orders_by_day(
+        &self,
+        day: FullDate,
+        query: ListOrdersByDayQuery,
+        headers: ListOrdersByDayHeaders,
+    ) -> impl std::future::Future<Output = ListOrdersByDayResponse> + Send;
 }
 
 impl axum::response::IntoResponse for GetOrderResponse {
@@ -105,12 +268,56 @@ impl axum::response::IntoResponse for ReplaceOrderResponse {
     }
 }
 
+impl axum::response::IntoResponse for ListOrdersByDayResponse {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            ListOrdersByDayResponse::Ok { body, x_generated_on } => {
+                let mut header_map = axum::http::HeaderMap::new();
+                let value = match axum::http::HeaderValue::from_str(
+                    &x_generated_on.to_string(),
+                ) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                            .into_response();
+                    }
+                };
+                header_map
+                    .insert(
+                        axum::http::HeaderName::from_static("x-generated-on"),
+                        value,
+                    );
+                return (
+                    {
+                        const STATUS: axum::http::StatusCode = match axum::http::StatusCode::from_u16(
+                            200,
+                        ) {
+                            Ok(status) => status,
+                            Err(_) => {
+                                panic!("oapi-codegen emitted an invalid HTTP status code")
+                            }
+                        };
+                        STATUS
+                    },
+                    header_map,
+                    axum::Json(body),
+                )
+                    .into_response();
+            }
+        }
+    }
+}
+
 /// Build an axum `Router` that dispatches each route to `api`.
 pub fn router<T: Api>(api: T) -> axum::Router {
     axum::Router::new()
         .route(
             "/orders/{orderId}",
             axum::routing::get(get_order_handler::<T>).put(replace_order_handler::<T>),
+        )
+        .route(
+            "/orders/by-day/{day}",
+            axum::routing::get(list_orders_by_day_handler::<T>),
         )
         .with_state(api)
 }
@@ -128,6 +335,15 @@ async fn replace_order_handler<T: Api>(
     axum::Json(body): axum::Json<Order>,
 ) -> ReplaceOrderResponse {
     api.replace_order(order_id, body).await
+}
+
+async fn list_orders_by_day_handler<T: Api>(
+    axum::extract::State(api): axum::extract::State<T>,
+    axum::extract::Path(day): axum::extract::Path<FullDate>,
+    axum_extra::extract::Query(query): axum_extra::extract::Query<ListOrdersByDayQuery>,
+    headers: ListOrdersByDayHeaders,
+) -> ListOrdersByDayResponse {
+    api.list_orders_by_day(day, query, headers).await
 }
 
 /// Errors returned by the generated client.
@@ -249,6 +465,46 @@ impl Client {
         if status.as_u16() == 200 {
             let body: Order = response.json()?;
             return Ok(ReplaceOrderResponse::Ok(body));
+        }
+        return Err(ClientError::UnexpectedStatus(status));
+    }
+    /// List the orders placed on one day.
+    pub fn list_orders_by_day(
+        &self,
+        day: FullDate,
+        query: ListOrdersByDayQuery,
+        headers: ListOrdersByDayHeaders,
+    ) -> Result<ListOrdersByDayResponse, ClientError> {
+        let url = format!(
+            "{}/orders/by-day/{}", self.base_url, percent_encoding::utf8_percent_encode(&
+            day.to_string(), PATH_PARAM_ENCODE_SET)
+        );
+        let mut request = self.http.request(reqwest::Method::GET, url);
+        if let Some(value) = &query.until {
+            request = request.query(&[("until", value.to_string())]);
+        }
+        if let Some(value) = &headers.x_as_of {
+            request = request.header("X-As-Of", value.to_string());
+        }
+        let response = request.send()?;
+        let status = response.status();
+        if status.as_u16() == 200 {
+            let x_generated_on: FullDate = response
+                .headers()
+                .get("X-Generated-On")
+                .and_then(|value| return value.to_str().ok())
+                .and_then(|value| return value.parse().ok())
+                .ok_or_else(|| {
+                    return ClientError::Decode(
+                        "missing or invalid required response header `X-Generated-On`"
+                            .to_owned(),
+                    );
+                })?;
+            let body: Vec<Order> = response.json()?;
+            return Ok(ListOrdersByDayResponse::Ok {
+                body,
+                x_generated_on,
+            });
         }
         return Err(ClientError::UnexpectedStatus(status));
     }

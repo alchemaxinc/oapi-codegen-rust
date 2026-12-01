@@ -3,7 +3,7 @@
 //!
 //! Each module reads a generated file with `#[path]` so the test crate fails to
 //! build if any emitted code stops compiling against its real dependencies
-//! (serde, chrono, uuid, serde_json, axum). The module set is kept in lock-step
+//! (serde, jiff, uuid, serde_json, axum). The module set is kept in lock-step
 //! with the coverage matrix by `generated_outputs_are_compile_checked` in
 //! `tests/coverage.rs`.
 //!
@@ -352,6 +352,7 @@ fn nullable_presence_round_trips() {
     let base = serde_json::json!({"id": "a", "deactivated_at": null});
     let account: Account = serde_json::from_value(base.clone()).expect("required nullable null");
     assert!(matches!(account.deactivated_at, Nullable::Null));
+    assert_eq!(account.skipped_on.to_string(), "1970-01-01");
     assert!(account.nickname.is_none());
     assert!(account.patch.is_none());
     assert!(matches!(account.fallback, Nullable::Value(ref value) if value == "fallback"));
@@ -734,6 +735,107 @@ mod generated {
     pub mod package_combined_server_client;
     #[path = "package_combined_x_rust_derive.rs"]
     pub mod package_combined_x_rust_derive;
+}
+
+#[test]
+fn date_formats_round_trip_as_rfc_3339() {
+    use generated::oneof_variant_naming::Formats;
+    use generated::string_formats::FullDate;
+    use generated::string_formats::StringFormats;
+
+    let formats = |date: &str, date_time: &str| {
+        return serde_json::json!({
+            "plain": "text",
+            "date": date,
+            "date_time": date_time,
+            "byte": [],
+            "binary": [],
+            "password": "secret",
+            "uuid": "00000000-0000-0000-0000-000000000000",
+            "email": "a@example.com",
+        });
+    };
+    let model: StringFormats =
+        serde_json::from_value(formats("2024-02-29", "2024-02-29T23:30:00.5+02:00")).expect("accepted payload");
+    let output = serde_json::to_value(&model).expect("serialized payload");
+    assert_eq!(output["date"], "2024-02-29");
+    assert_eq!(output["date_time"], "2024-02-29T21:30:00.5Z");
+    assert!(serde_json::from_value::<StringFormats>(formats("2024-02-29", "9999-12-31T23:59:59Z")).is_err());
+    for date in [
+        "2024-02-29T21:30:00",
+        "2024-02-29T10:00:00Z",
+        "2024-02-29T21:30:00+02:00",
+        "20240229",
+        "2024-02-30",
+    ] {
+        let input = formats(date, "2024-02-29T21:30:00Z");
+        assert!(serde_json::from_value::<StringFormats>(input).is_err(), "{date}");
+    }
+
+    let mut shapes = formats("2024-02-29", "2024-02-29T21:30:00Z");
+    shapes["optional_date"] = serde_json::json!("2024-03-01");
+    shapes["date_list"] = serde_json::json!(["2024-03-02"]);
+    shapes["date_map"] = serde_json::json!({"due": "2024-03-03"});
+    let model: StringFormats = serde_json::from_value(shapes.clone()).expect("date shapes");
+    assert_eq!(serde_json::to_value(&model).expect("serialized shapes"), shapes);
+    for (key, value) in [
+        ("optional_date", serde_json::json!("2024-03-01T00:00:00")),
+        ("date_list", serde_json::json!(["2024-03-02T00:00:00"])),
+        ("date_map", serde_json::json!({"due": "2024-03-03T00:00:00+02:00"})),
+    ] {
+        let mut input = shapes.clone();
+        input[key] = value;
+        assert!(serde_json::from_value::<StringFormats>(input).is_err(), "{key}");
+    }
+
+    let day: FullDate = "2024-02-29".parse().expect("full date");
+    let civil: jiff::civil::Date = day.into();
+    assert_eq!(civil, jiff::civil::date(2024, 2, 29));
+    assert_eq!(FullDate::try_from(civil).expect("in range"), day);
+    assert!(FullDate::try_from(jiff::civil::date(-1, 1, 1)).is_err());
+    assert_eq!(day.year(), 2024);
+    assert_eq!(day.to_string(), "2024-02-29");
+    assert!(" 2024-02-29".parse::<FullDate>().is_err());
+
+    let date: Formats = serde_json::from_str(r#""2024-02-29""#).expect("date");
+    assert!(matches!(date, Formats::Date(_)), "{date:?}");
+    for input in [r#""2024-02-29T21:30:00Z""#, r#""2024-02-29T21:30:00+02:00""#] {
+        let date_time: Formats = serde_json::from_str(input).expect(input);
+        assert!(matches!(date_time, Formats::DateTime(_)), "{input}");
+    }
+    for input in [
+        r#""2024-02-30""#,
+        r#""2024-02-29T25:00:00Z""#,
+        r#""2024-02-29T21:30:00""#,
+    ] {
+        assert!(serde_json::from_str::<Formats>(input).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn nullable_dates_and_date_parameters_are_strict() {
+    use generated::combined_server_client::ListOrdersByDayQuery;
+    use generated::nullable::Account;
+    use generated::nullable::Nullable;
+
+    let account = |renewed_on: serde_json::Value| {
+        return serde_json::from_value::<Account>(serde_json::json!({
+            "id": "a",
+            "deactivated_at": null,
+            "renewed_on": renewed_on,
+        }));
+    };
+    assert!(matches!(
+        account(serde_json::json!(null)).expect("null").renewed_on,
+        Some(Nullable::Null)
+    ));
+    let renewed = account(serde_json::json!("2024-02-29")).expect("date").renewed_on;
+    assert!(matches!(renewed, Some(Nullable::Value(day)) if day.to_string() == "2024-02-29"));
+    assert!(account(serde_json::json!("2024-02-29T00:00:00")).is_err());
+
+    let query: ListOrdersByDayQuery = serde_urlencoded::from_str("until=2024-02-29").expect("query");
+    assert_eq!(query.until.expect("until").to_string(), "2024-02-29");
+    assert!(serde_urlencoded::from_str::<ListOrdersByDayQuery>("until=2024-02-29T00:00:00").is_err());
 }
 
 #[test]

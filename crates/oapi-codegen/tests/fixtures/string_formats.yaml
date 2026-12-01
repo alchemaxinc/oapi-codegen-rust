@@ -32,3 +32,16 @@ components:
         email:
           type: string
           format: email
+        optional_date:
+          type: string
+          format: date
+        date_list:
+          type: array
+          items:
+            type: string
+            format: date
+        date_map:
+          type: object
+          additionalProperties:
+            type: string
+            format: date

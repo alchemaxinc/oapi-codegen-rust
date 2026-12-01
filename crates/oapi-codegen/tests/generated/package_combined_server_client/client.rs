@@ -13,6 +13,8 @@
 mod get_order;
 #[path = "client/replace_order.rs"]
 mod replace_order;
+#[path = "client/list_orders_by_day.rs"]
+mod list_orders_by_day;
 
 /// Errors returned by the generated client.
 #[derive(Debug)]
