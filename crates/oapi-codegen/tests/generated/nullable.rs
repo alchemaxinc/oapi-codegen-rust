@@ -82,6 +82,13 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Nullable<T> {
 pub struct FullDate {
     date: jiff::civil::Date,
 }
+impl ::core::default::Default for FullDate {
+    fn default() -> Self {
+        return Self {
+            date: jiff::civil::date(1970, 1, 1),
+        };
+    }
+}
 impl ::core::str::FromStr for FullDate {
     type Err = jiff::Error;
     fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
@@ -171,6 +178,8 @@ pub type DirectionalResponse = Nullable<DirectionalValueResponse>;
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Account {
     pub id: String,
+    #[serde(skip)]
+    pub skipped_on: FullDate,
     pub deactivated_at: Nullable<jiff::Timestamp>,
     #[serde(
         skip_serializing_if = "Option::is_none",

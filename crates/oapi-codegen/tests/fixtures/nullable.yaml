@@ -83,10 +83,14 @@ components:
           $ref: "#/components/schemas/Directional"
     Account:
       type: object
-      required: [id, deactivated_at]
+      required: [id, deactivated_at, skipped_on]
       properties:
         id:
           type: string
+        skipped_on:
+          type: string
+          format: date
+          x-rust-serde-skip: true
         deactivated_at:
           type: string
           format: date-time

@@ -352,6 +352,7 @@ fn nullable_presence_round_trips() {
     let base = serde_json::json!({"id": "a", "deactivated_at": null});
     let account: Account = serde_json::from_value(base.clone()).expect("required nullable null");
     assert!(matches!(account.deactivated_at, Nullable::Null));
+    assert_eq!(account.skipped_on.to_string(), "1970-01-01");
     assert!(account.nickname.is_none());
     assert!(account.patch.is_none());
     assert!(matches!(account.fallback, Nullable::Value(ref value) if value == "fallback"));

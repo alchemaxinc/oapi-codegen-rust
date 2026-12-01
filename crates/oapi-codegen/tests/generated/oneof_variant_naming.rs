@@ -14,6 +14,13 @@
 pub struct FullDate {
     date: jiff::civil::Date,
 }
+impl ::core::default::Default for FullDate {
+    fn default() -> Self {
+        return Self {
+            date: jiff::civil::date(1970, 1, 1),
+        };
+    }
+}
 impl ::core::str::FromStr for FullDate {
     type Err = jiff::Error;
     fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
