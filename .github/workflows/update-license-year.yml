@@ -1,0 +1,57 @@
+name: Update License Year
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 1 1 *" # Run every year on January 1st at midnight UTC
+
+permissions:
+  contents: read
+
+jobs:
+  update-license-year:
+    name: Update license year
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create temporary GitHub App Token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.HOUSEKEEPING_BOT_APP_ID }}
+          private-key: ${{ secrets.HOUSEKEEPING_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout and setup
+        uses: alchemaxinc/composite-toolbox/checkout-and-setup@v1
+        with:
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Update license year
+        id: license
+        uses: alchemaxinc/composite-toolbox/sync-license-year@v1
+        with:
+          file: "LICENSE"
+
+      - name: Create Pull Request
+        id: create-pr
+        if: steps.license.outputs.updated == 'true'
+        uses: alchemaxinc/composite-toolbox/create-pr@v1
+        with:
+          token: ${{ steps.app.outputs.token }}
+          base-branch: "develop"
+          branch-prefix: "update-license-year"
+          files: "LICENSE"
+          commit-message: "chore: update license year to ${{ steps.license.outputs.year }}"
+          pr-title: "chore: update license year to ${{ steps.license.outputs.year }}"
+          pr-body: "Updates the copyright year in `LICENSE` to ${{ steps.license.outputs.year }}."
+
+      - name: Enable auto-merge
+        if: steps.create-pr.outputs.pr_number != ''
+        uses: alchemaxinc/composite-toolbox/merge-pr@v1
+        with:
+          token: ${{ steps.app.outputs.token }}
+          pull-request-number: ${{ steps.create-pr.outputs.pr_number }}
+          merge-method: "squash"
