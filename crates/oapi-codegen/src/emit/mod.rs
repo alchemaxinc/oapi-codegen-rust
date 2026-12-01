@@ -407,9 +407,16 @@ fn full_date_item() -> TokenStream {
             }
         }
 
-        impl ::core::convert::From<jiff::civil::Date> for FullDate {
-            fn from(date: jiff::civil::Date) -> Self {
-                return Self { date };
+        impl ::core::convert::TryFrom<jiff::civil::Date> for FullDate {
+            type Error = jiff::Error;
+
+            fn try_from(date: jiff::civil::Date) -> ::core::result::Result<Self, Self::Error> {
+                if !(0..=9999).contains(&date.year()) {
+                    return Err(jiff::Error::from_args(format_args!(
+                        "expected a year between 0000 and 9999"
+                    )));
+                }
+                return Ok(Self { date });
             }
         }
 
@@ -516,7 +523,7 @@ fn item_uses(item: &crate::ir::Item, wanted: &dyn Fn(&RustType) -> bool) -> bool
         }
         crate::ir::Item::Alias(value) => type_uses(&value.ty, wanted),
         crate::ir::Item::Enum(value) => match &value.kind {
-            crate::ir::EnumKind::Union(variants) => {
+            crate::ir::EnumKind::Union(variants) | crate::ir::EnumKind::AnyOf(variants) => {
                 variants.iter().any(|variant| return type_uses(&variant.ty, wanted))
             }
             _ => false,

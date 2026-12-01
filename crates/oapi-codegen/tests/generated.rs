@@ -790,7 +790,8 @@ fn date_formats_round_trip_as_rfc_3339() {
     let day: FullDate = "2024-02-29".parse().expect("full date");
     let civil: jiff::civil::Date = day.into();
     assert_eq!(civil, jiff::civil::date(2024, 2, 29));
-    assert_eq!(FullDate::from(civil), day);
+    assert_eq!(FullDate::try_from(civil).expect("in range"), day);
+    assert!(FullDate::try_from(jiff::civil::date(-1, 1, 1)).is_err());
     assert_eq!(day.year(), 2024);
     assert_eq!(day.to_string(), "2024-02-29");
     assert!(" 2024-02-29".parse::<FullDate>().is_err());

@@ -77,8 +77,9 @@ A string with `format: date` becomes `FullDate`. The generator emits this type
 in the file and reserves its name only when a schema or parameter uses a date.
 `FullDate` wraps `jiff::civil::Date`, and it reads and writes only the form
 `YYYY-MM-DD`. It rejects a date-time such as `2024-02-29T10:00:00Z`. It
-implements `Deref`, `Display`, and `FromStr`, and it converts to and from
-`jiff::civil::Date` with `From`.
+implements `Deref`, `Display`, and `FromStr`. It converts to
+`jiff::civil::Date` with `From`. It converts from `jiff::civil::Date` with
+`TryFrom`, which rejects a year that is not in the range 0000 to 9999.
 
 A string with `format: date-time` becomes `jiff::Timestamp`. It reads RFC 3339
 text with any offset and writes it in UTC, for example `2024-02-29T21:30:00.5Z`.
