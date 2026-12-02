@@ -192,8 +192,8 @@ pub fn required_dependencies(code: &str) -> Vec<Dependency> {
     if has("serde_json::") {
         deps.push(plain("serde_json"));
     }
-    if has("chrono::") {
-        deps.push(with_features("chrono", true, vec!["serde"]));
+    if has("jiff::") {
+        deps.push(with_features("jiff", false, vec!["std", "serde"]));
     }
     if has("uuid::") {
         deps.push(with_features("uuid", true, vec!["serde"]));
@@ -445,7 +445,7 @@ mod tests {
         // A code blob that trips every detection branch. if any reported crate
         // lacked a manifest entry, `manifest_version` will panic here.
         let code = "\
-            serde::Serialize serde_json::Value chrono::DateTime uuid::Uuid http::StatusCode \
+            serde::Serialize serde_json::Value jiff::Timestamp uuid::Uuid http::StatusCode \
             axum::extract::Multipart axum_extra::extract::Query axum_extra::extract::CookieJar \
             reqwest::blocking::multipart .json( .form( .query( percent_encoding::utf8 serde_urlencoded::from_str";
         for dep in required_dependencies(code) {

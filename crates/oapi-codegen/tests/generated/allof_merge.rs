@@ -89,20 +89,18 @@ pub struct Timestamped {
         deserialize_with = "Timestamped::validate_created_at",
         default
     )]
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<jiff::Timestamp>,
 }
 impl Timestamped {
     /// The rules the document gives `created_at`, checked on the way in.
     fn validate_created_at<'de, D>(
         deserializer: D,
-    ) -> ::core::result::Result<Option<chrono::DateTime<chrono::Utc>>, D::Error>
+    ) -> ::core::result::Result<Option<jiff::Timestamp>, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let value = Some(
-            <chrono::DateTime<
-                chrono::Utc,
-            > as serde::Deserialize>::deserialize(deserializer)?,
+            <jiff::Timestamp as serde::Deserialize>::deserialize(deserializer)?,
         );
         return Ok(value);
     }
@@ -116,21 +114,19 @@ pub struct Entity {
         deserialize_with = "Entity::validate_created_at",
         default
     )]
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<jiff::Timestamp>,
     pub name: String,
 }
 impl Entity {
     /// The rules the document gives `created_at`, checked on the way in.
     fn validate_created_at<'de, D>(
         deserializer: D,
-    ) -> ::core::result::Result<Option<chrono::DateTime<chrono::Utc>>, D::Error>
+    ) -> ::core::result::Result<Option<jiff::Timestamp>, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let value = Some(
-            <chrono::DateTime<
-                chrono::Utc,
-            > as serde::Deserialize>::deserialize(deserializer)?,
+            <jiff::Timestamp as serde::Deserialize>::deserialize(deserializer)?,
         );
         return Ok(value);
     }

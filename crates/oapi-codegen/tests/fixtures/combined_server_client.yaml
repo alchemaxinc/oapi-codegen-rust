@@ -44,6 +44,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Order"
+  /orders/by-day/{day}:
+    get:
+      operationId: listOrdersByDay
+      summary: List the orders placed on one day.
+      parameters:
+        - name: day
+          in: path
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: until
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: X-As-Of
+          in: header
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: The orders placed on that day.
+          headers:
+            X-Generated-On:
+              required: true
+              schema:
+                type: string
+                format: date
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Order"
 components:
   schemas:
     Order:

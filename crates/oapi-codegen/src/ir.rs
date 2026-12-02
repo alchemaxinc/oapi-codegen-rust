@@ -340,8 +340,8 @@ pub struct Deprecation {
 ///
 /// [`Self::default`] claims all three. That keeps the output of every
 /// specification written before this feature identical, and it is right far more
-/// often than not. `uuid::Uuid`, the `chrono` types, and a typical hand-written
-/// domain type all derive the three. A target that does not is the case worth one
+/// often than not. `uuid::Uuid`, `jiff::Timestamp`, `FullDate`, and a typical
+/// hand-written domain type all derive the three. A target that does not is the case worth one
 /// line of specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForeignDerives {
@@ -403,9 +403,9 @@ pub enum RustType {
     String,
     /// `serde_json::Value` (free-form / empty schema).
     Value,
-    /// `chrono::NaiveDate` (`format: date`).
+    /// The generated `FullDate`, a strict wrapper around `jiff::civil::Date` (`format: date`).
     Date,
-    /// `chrono::DateTime<chrono::Utc>` (`format: date-time`).
+    /// `jiff::Timestamp` (`format: date-time`).
     DateTime,
     /// `uuid::Uuid` (`format: uuid`).
     Uuid,
@@ -496,8 +496,8 @@ impl RustType {
             RustType::F64 => "f64".to_owned(),
             RustType::String => "String".to_owned(),
             RustType::Value => "serde_json::Value".to_owned(),
-            RustType::Date => "chrono::NaiveDate".to_owned(),
-            RustType::DateTime => "chrono::DateTime<chrono::Utc>".to_owned(),
+            RustType::Date => "FullDate".to_owned(),
+            RustType::DateTime => "jiff::Timestamp".to_owned(),
             RustType::Uuid => "uuid::Uuid".to_owned(),
             RustType::Bytes => "Vec<u8>".to_owned(),
             RustType::Vec(inner) => format!("Vec<{}>", inner.label()),

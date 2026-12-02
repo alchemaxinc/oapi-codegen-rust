@@ -135,6 +135,9 @@ fn lower_spec(spec_path: &Path, config: &Config) -> Result<Lowered> {
         if !emit::uses_nullable(&module, Some(&service)) {
             reserved.retain(|name| return name.name != "Nullable");
         }
+        if !emit::uses_full_date(&module, Some(&service)) {
+            reserved.retain(|name| return name.name != emit::FULL_DATE_NAME);
+        }
         lower::check_type_name_collisions(&service, &module, &reserved)?;
         lower::check_prelude_shadowing(&module, targets)?;
         return Ok(Lowered::Service {
@@ -149,12 +152,15 @@ fn lower_spec(spec_path: &Path, config: &Config) -> Result<Lowered> {
     lower::split_by_direction(&mut module, None);
     names.check_emitted(&module)?;
     lower::check_duplicate_models(&module)?;
-    if emit::uses_nullable(&module, None) {
-        lower::check_type_name_collisions(
-            &Service::default(),
-            &module,
-            &emit::reserved_type_names(emit::Targets::default()),
-        )?;
+    let mut reserved = emit::reserved_type_names(emit::Targets::default());
+    if !emit::uses_nullable(&module, None) {
+        reserved.retain(|name| return name.name != "Nullable");
+    }
+    if !emit::uses_full_date(&module, None) {
+        reserved.retain(|name| return name.name != emit::FULL_DATE_NAME);
+    }
+    if !reserved.is_empty() {
+        lower::check_type_name_collisions(&Service::default(), &module, &reserved)?;
     }
     lower::check_prelude_shadowing(&module, emit::Targets::default())?;
     lower::box_recursive_types(&mut module)?;

@@ -9,14 +9,158 @@
     reason = "generated code, not first-party source"
 )]
 
+/// A calendar date that reads and writes only the RFC 3339 `full-date` form, `YYYY-MM-DD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FullDate {
+    date: jiff::civil::Date,
+}
+impl ::core::default::Default for FullDate {
+    fn default() -> Self {
+        return Self {
+            date: jiff::civil::date(1970, 1, 1),
+        };
+    }
+}
+impl ::core::str::FromStr for FullDate {
+    type Err = jiff::Error;
+    fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+        let bytes = text.as_bytes();
+        let full_date = bytes.len() == 10
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| {
+                    return if index == 4 || index == 7 {
+                        *byte == b'-'
+                    } else {
+                        byte.is_ascii_digit()
+                    };
+                });
+        if !full_date {
+            return Err(
+                jiff::Error::from_args(
+                    format_args!("expected a date in the form YYYY-MM-DD"),
+                ),
+            );
+        }
+        return text.parse().map(|date| return Self { date });
+    }
+}
+impl ::core::fmt::Display for FullDate {
+    fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        return ::core::fmt::Display::fmt(&self.date, formatter);
+    }
+}
+impl ::core::ops::Deref for FullDate {
+    type Target = jiff::civil::Date;
+    fn deref(&self) -> &Self::Target {
+        return &self.date;
+    }
+}
+impl ::core::convert::TryFrom<jiff::civil::Date> for FullDate {
+    type Error = jiff::Error;
+    fn try_from(date: jiff::civil::Date) -> ::core::result::Result<Self, Self::Error> {
+        if !(0..=9999).contains(&date.year()) {
+            return Err(
+                jiff::Error::from_args(
+                    format_args!("expected a year between 0000 and 9999"),
+                ),
+            );
+        }
+        return Ok(Self { date });
+    }
+}
+impl ::core::convert::From<FullDate> for jiff::civil::Date {
+    fn from(date: FullDate) -> Self {
+        return date.date;
+    }
+}
+impl serde::Serialize for FullDate {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        return serializer.collect_str(&self.date);
+    }
+}
+impl<'de> serde::Deserialize<'de> for FullDate {
+    fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        return text.parse().map_err(serde::de::Error::custom);
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct StringFormats {
     pub plain: String,
-    pub date: chrono::NaiveDate,
-    pub date_time: chrono::DateTime<chrono::Utc>,
+    pub date: FullDate,
+    pub date_time: jiff::Timestamp,
     pub byte: Vec<u8>,
     pub binary: Vec<u8>,
     pub password: String,
     pub uuid: uuid::Uuid,
     pub email: String,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "StringFormats::validate_optional_date",
+        default
+    )]
+    pub optional_date: Option<FullDate>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "StringFormats::validate_date_list",
+        default
+    )]
+    pub date_list: Option<Vec<FullDate>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "StringFormats::validate_date_map",
+        default
+    )]
+    pub date_map: Option<std::collections::HashMap<String, FullDate>>,
+}
+impl StringFormats {
+    /// The rules the document gives `optional_date`, checked on the way in.
+    fn validate_optional_date<'de, D>(
+        deserializer: D,
+    ) -> ::core::result::Result<Option<FullDate>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Some(<FullDate as serde::Deserialize>::deserialize(deserializer)?);
+        return Ok(value);
+    }
+    /// The rules the document gives `date_list`, checked on the way in.
+    fn validate_date_list<'de, D>(
+        deserializer: D,
+    ) -> ::core::result::Result<Option<Vec<FullDate>>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Some(
+            <Vec<FullDate> as serde::Deserialize>::deserialize(deserializer)?,
+        );
+        return Ok(value);
+    }
+    /// The rules the document gives `date_map`, checked on the way in.
+    fn validate_date_map<'de, D>(
+        deserializer: D,
+    ) -> ::core::result::Result<
+        Option<std::collections::HashMap<String, FullDate>>,
+        D::Error,
+    >
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Some(
+            <std::collections::HashMap<
+                String,
+                FullDate,
+            > as serde::Deserialize>::deserialize(deserializer)?,
+        );
+        return Ok(value);
+    }
 }
