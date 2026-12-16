@@ -97,17 +97,64 @@ impl Dialect {
     }
 
     /// Translate `value`, a document of this version, into its OpenAPI 3.0
-    /// form in place.
+    /// form in place, and give back where the translation moved what the
+    /// document wrote.
     ///
     /// Every construct that has no 3.0 form is reported together, with the
     /// document and the pointer to each. The pointers name the document as it
-    /// is written: a translation rewrites a node in its place, and only a
-    /// schema `$ref` that it wraps moves, into the first member of an `allOf`.
-    pub(crate) fn translate(self, document: &str, value: &mut Value) -> Result<()> {
+    /// is written: a translation reports a node before it reshapes the node
+    /// around it, and the inspection after it reports through the [`Moves`].
+    pub(crate) fn translate(self, document: &str, value: &mut Value) -> Result<Moves> {
         return match self {
-            Dialect::V3_0 => Ok(()),
+            Dialect::V3_0 => Ok(Moves::new()),
             Dialect::V3_1 => v3_1::translate(document, value),
         };
+    }
+}
+
+/// Where a translation moved the nodes a document wrote.
+///
+/// A translation reshapes a node by moving the nodes inside it: it drops the
+/// `null` members of a union, renames a union of one member to an `allOf`, or
+/// moves a `$ref` into an `allOf`. Each reshape is one step, a list of the
+/// pointers it moved nodes to, each beside the pointer the node had before.
+/// The steps are recorded inside out, the reshape of a node after those of
+/// the nodes inside it, so the last step names pointers of the translated
+/// document and the first names pointers the document wrote.
+#[derive(Debug, Default)]
+pub(crate) struct Moves {
+    steps: Vec<Vec<(String, String)>>,
+}
+
+impl Moves {
+    /// No moves, as for a document that needs no translation.
+    pub(crate) const fn new() -> Self {
+        return Self { steps: Vec::new() };
+    }
+
+    /// Record one reshape: each pair is the pointer a node moved to and the
+    /// pointer it had before.
+    pub(crate) fn record(&mut self, step: Vec<(String, String)>) {
+        if !step.is_empty() {
+            self.steps.push(step);
+        }
+    }
+
+    /// The pointer the document wrote for the node now at `path`.
+    pub(crate) fn written(&self, path: &str) -> String {
+        let mut path = path.to_owned();
+        for step in self.steps.iter().rev() {
+            let moved = step.iter().find_map(|(to, from)| {
+                return path
+                    .strip_prefix(to.as_str())
+                    .filter(|rest| return rest.is_empty() || rest.starts_with('/'))
+                    .map(|rest| return format!("{from}{rest}"));
+            });
+            if let Some(moved) = moved {
+                path = moved;
+            }
+        }
+        return path;
     }
 }
 
@@ -120,6 +167,24 @@ impl fmt::Display for Dialect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pointer is moved back through each reshape, the outermost first, and
+    /// a pointer that no reshape moved is the one the document wrote.
+    #[test]
+    fn moves_give_back_the_pointer_the_document_wrote() {
+        let mut moves = Moves::new();
+        // `/S/anyOf/1` wrapped its `$ref`, moving its `allOf` up one place.
+        moves.record(vec![
+            ("/S/anyOf/1/allOf/0".to_owned(), "/S/anyOf/1".to_owned()),
+            ("/S/anyOf/1/allOf/1".to_owned(), "/S/anyOf/1/allOf/0".to_owned()),
+        ]);
+        // `/S` then dropped its `null` member and became an `allOf`.
+        moves.record(vec![("/S/allOf/0".to_owned(), "/S/anyOf/1".to_owned())]);
+        assert_eq!(moves.written("/S/allOf/0/allOf/1/type"), "/S/anyOf/1/allOf/0/type");
+        assert_eq!(moves.written("/S/allOf/0/allOf/0/$ref"), "/S/anyOf/1/$ref");
+        assert_eq!(moves.written("/S/allOf/0x"), "/S/allOf/0x");
+        assert_eq!(moves.written("/T/allOf/0"), "/T/allOf/0");
+    }
 
     fn declared(version: &str) -> Result<Dialect> {
         let value: Value = serde_yaml::from_str(&format!("openapi: '{version}'")).expect("parse YAML");

@@ -281,13 +281,24 @@ becomes that counterpart:
 | ------------------------------------------------- | -------------------------------------- |
 | `type: [T, "null"]`                               | `type: T`, `nullable: true`            |
 | a `oneOf` or `anyOf` with a `type: "null"` member | the other members, `nullable: true`    |
+| such a union with one other member                | that member, `nullable: true`          |
 | `const: v`                                        | `enum: [v]`, typed by the value        |
 | `exclusiveMinimum: n`                             | `minimum: n`, `exclusiveMinimum: true` |
 | `$ref` beside other keywords                      | `allOf: [{$ref}]` beside the keywords  |
 | a `true` schema                                   | `{}`                                   |
 | `contentEncoding: base64`                         | `format: byte`                         |
-| `contentMediaType` with no `type`                 | `type: string`, `format: binary`       |
+| a non-JSON `contentMediaType` with no `type`      | `type: string`, `format: binary`       |
 | no `paths`, an operation with no `responses`      | `paths: {}`, `responses: {}`           |
+
+The union rules follow what 3.1 admits. A union admits `null` only when the keywords
+beside it let `null` through: a `type` without `null`, or an `enum` without `null`,
+keeps it out, and so does a `oneOf` in which two members admit `null`. The one
+member left of a nullable union takes the union's place when the schema says
+nothing else that constrains the value, and is otherwise the one member of an
+`allOf`. A `contentMediaType` of JSON, or a `contentSchema`, says the value is
+JSON in any form, so such a schema stays untyped. An integer past a bound that is
+not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as an
+inclusive bound.
 
 A 3.1 document therefore generates the code its 3.0 spelling generates, byte for
 byte. Parity fixtures pin this: each rewrites a 3.0 fixture in 3.1, and a test
@@ -299,6 +310,12 @@ types, a schema that admits only `null`, a `false` schema, and a `mutualTLS`
 security scheme are such errors. So is a JSON Schema keyword that changes the
 shape of a value, such as `prefixItems`, `patternProperties`, or `if`. A custom
 `x-rust-type` reads the whole value, so these constructs are allowed below one.
+
+Every error and warning names the node where the document writes it. The
+translation rewrites a node after the nodes inside it, so its own errors name the
+document's pointers. A rewrite that moves nodes, such as dropping a `null` member
+or wrapping a `$ref`, records each move, and the inspection after the
+translation reports through those records.
 
 3.1 removed `nullable` and the boolean `exclusiveMinimum` and `exclusiveMaximum`.
 A 3.1 validator ignores the first and rejects the second, so a 3.1 document that

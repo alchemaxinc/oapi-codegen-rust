@@ -14,6 +14,7 @@ use crate::diagnostic::Warning;
 use crate::diagnostic::pointer;
 use crate::diagnostic::report_warnings;
 use crate::dialect::Dialect;
+use crate::dialect::Moves;
 use crate::error::Error;
 use crate::error::Result;
 use crate::lower::validate::Diagnostics;
@@ -549,6 +550,9 @@ struct Sweep<'a> {
     document: &'a str,
     /// The version the document declares. It decides which keys exist.
     dialect: Dialect,
+    /// Where the translation moved the nodes the document wrote. Every
+    /// problem and warning names the pointer the document wrote.
+    moves: &'a Moves,
     /// The components of other documents the kept operations reach.
     external: Vec<(String, String)>,
     warnings: Vec<Warning>,
@@ -584,11 +588,12 @@ struct Sweep<'a> {
 pub(crate) fn check(
     document: &str,
     dialect: Dialect,
+    moves: &Moves,
     value: &Value,
     run: &Run,
     lookup: &dyn Lookup,
 ) -> Result<Inspected> {
-    let sweep = inspect(document, dialect, value, run, lookup);
+    let sweep = inspect(document, dialect, moves, value, run, lookup);
     report_warnings(document, &sweep.warnings);
     sweep.problems.into_result()?;
     return Ok(Inspected {
@@ -660,11 +665,19 @@ fn node_at<'a>(value: &'a mut Value, path: &str) -> Option<&'a mut Value> {
     return Some(node);
 }
 
-fn inspect<'a>(document: &'a str, dialect: Dialect, value: &Value, run: &'a Run, lookup: &dyn Lookup) -> Sweep<'a> {
+fn inspect<'a>(
+    document: &'a str,
+    dialect: Dialect,
+    moves: &'a Moves,
+    value: &Value,
+    run: &'a Run,
+    lookup: &dyn Lookup,
+) -> Sweep<'a> {
     let by_type = read_by_type(value, run, lookup);
     let mut sweep = Sweep {
         document,
         dialect,
+        moves,
         external: by_type.external,
         warnings: Vec::new(),
         problems: Diagnostics::new(),
@@ -683,13 +696,13 @@ impl Sweep<'_> {
     fn invalid(&mut self, path: &str, reason: impl Into<String>) {
         self.problems.push(Error::InvalidSpec {
             document: self.document.to_owned(),
-            path: path.to_owned(),
+            path: self.moves.written(path),
             reason: reason.into(),
         });
     }
 
     fn warn(&mut self, path: &str, message: impl Into<String>) {
-        self.warnings.push(Warning::new(path, message));
+        self.warnings.push(Warning::new(self.moves.written(path), message));
     }
 
     fn object(&mut self, value: &Value, context: Context, path: &str, depth: usize) {
@@ -793,7 +806,7 @@ impl Sweep<'_> {
                     Handling::Rejected(reason) if self.replaced_at.is_none() || self.is_read_by_type(&at) => {
                         self.problems.push(Error::UnsupportedConstruct {
                             document: self.document.to_owned(),
-                            path: at.clone(),
+                            path: self.moves.written(&at),
                             reason: format!("`{key}`: {reason}"),
                             hint: "Remove the keyword, or give the schema an `x-rust-type` that reads the value."
                                 .to_owned(),
@@ -1148,6 +1161,9 @@ mod tests {
     use super::*;
     use crate::config::OutputOptions;
 
+    /// The moves of a document the inspection reads as it is written.
+    static NO_MOVES: Moves = Moves::new();
+
     fn inspect_yaml(yaml: &str) -> Sweep<'static> {
         return inspect_yaml_for(yaml, true, OutputOptions::default());
     }
@@ -1167,7 +1183,14 @@ mod tests {
 
     fn inspect_yaml_run(yaml: &str, run: Run) -> Sweep<'static> {
         let value = serde_yaml::from_str(yaml).expect("valid YAML");
-        return inspect("spec.yaml", Dialect::V3_0, &value, Box::leak(Box::new(run)), &NoLookup);
+        return inspect(
+            "spec.yaml",
+            Dialect::V3_0,
+            &NO_MOVES,
+            &value,
+            Box::leak(Box::new(run)),
+            &NoLookup,
+        );
     }
 
     fn inspect_31(yaml: &str) -> Sweep<'static> {
@@ -1176,7 +1199,14 @@ mod tests {
             ..Run::default()
         };
         let value = serde_yaml::from_str(yaml).expect("valid YAML");
-        return inspect("spec.yaml", Dialect::V3_1, &value, Box::leak(Box::new(run)), &NoLookup);
+        return inspect(
+            "spec.yaml",
+            Dialect::V3_1,
+            &NO_MOVES,
+            &value,
+            Box::leak(Box::new(run)),
+            &NoLookup,
+        );
     }
 
     /// A 3.1 keyword the generator does not read is a warning when the type
@@ -1425,7 +1455,7 @@ security: [{arbitrary: [custom]}]
         ] {
             let mut value: Value = serde_yaml::from_str(&yaml).expect("yaml");
             let run = Run::default();
-            let sweep = inspect("openapi.yaml", Dialect::V3_0, &value, &run, &NoLookup);
+            let sweep = inspect("openapi.yaml", Dialect::V3_0, &NO_MOVES, &value, &run, &NoLookup);
             assert!(sweep.problems.is_empty(), "{yaml}");
             let reported: Vec<String> = sweep
                 .warnings
@@ -2003,7 +2033,14 @@ security: [{arbitrary: [custom]}]
             "paths: {{/a: {{parameters: [{{name: n, in: query, schema: {stamp}}}], get: {{parameters: [{{$ref: 'params.yaml#/components/parameters/N'}}], responses: {{}}}}}}}}"
         );
         let value: Value = serde_yaml::from_str(&external_override).expect("yaml");
-        let with_lookup = inspect("spec.yaml", Dialect::V3_0, &value, &operations, &OneParameter);
+        let with_lookup = inspect(
+            "spec.yaml",
+            Dialect::V3_0,
+            &NO_MOVES,
+            &value,
+            &operations,
+            &OneParameter,
+        );
         assert!(
             !with_lookup
                 .warnings
@@ -2012,7 +2049,7 @@ security: [{arbitrary: [custom]}]
             "{:?}",
             with_lookup.warnings
         );
-        let without_lookup = inspect("spec.yaml", Dialect::V3_0, &value, &operations, &NoLookup);
+        let without_lookup = inspect("spec.yaml", Dialect::V3_0, &NO_MOVES, &value, &operations, &NoLookup);
         assert!(
             without_lookup
                 .warnings

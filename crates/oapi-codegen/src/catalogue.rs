@@ -546,15 +546,27 @@ pub(crate) struct Slot<'a> {
     pub(crate) boolean: bool,
 }
 
-/// Visit every OpenAPI object of `value`, the root first and each object
-/// before the objects inside it, and let `visit` change each one in place.
+/// When a walk calls its visitor on a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Before the walk enters the objects inside the node.
+    Enter,
+    /// After the walk has left every object inside the node.
+    Leave,
+}
+
+/// Visit every OpenAPI object of `value` twice, on entering it and on
+/// leaving it, and let `visit` change each one in place.
 ///
-/// The walk reads each object after `visit` has changed it, so a key that
-/// `visit` adds is entered and a key it removes is not. It enters the keys
-/// that a document of `dialect` may write, and the names a document chooses,
-/// such as routes and status codes. It never enters an `x-` extension, a
-/// literal such as an `example`, or a `$ref`, which it does not follow.
-pub(crate) fn walk_mut(value: &mut Value, dialect: Dialect, visit: &mut dyn FnMut(Slot<'_>, &mut Value)) {
+/// The walk enters the keys of an object as `visit` left them on
+/// [`Step::Enter`], so a key it adds then is entered and a key it removes is
+/// not. On [`Step::Leave`] the objects inside are done, and each was reached
+/// at the pointer the document gives it, so a change there moves nothing that
+/// the walk still reads. The walk enters the keys that a document of
+/// `dialect` may write, and the names a document chooses, such as routes and
+/// status codes. It never enters an `x-` extension, a literal such as an
+/// `example`, or a `$ref`, which it does not follow.
+pub(crate) fn walk_mut(value: &mut Value, dialect: Dialect, visit: &mut dyn FnMut(Step, Slot<'_>, &mut Value)) {
     let root = Slot {
         context: Context::Document,
         path: "",
@@ -568,12 +580,23 @@ fn walk_node(
     dialect: Dialect,
     slot: Slot<'_>,
     depth: usize,
-    visit: &mut dyn FnMut(Slot<'_>, &mut Value),
+    visit: &mut dyn FnMut(Step, Slot<'_>, &mut Value),
 ) {
     if depth > MAX_DEPTH {
         return;
     }
-    visit(slot, value);
+    visit(Step::Enter, slot, value);
+    walk_children(value, dialect, slot, depth, visit);
+    visit(Step::Leave, slot, value);
+}
+
+fn walk_children(
+    value: &mut Value,
+    dialect: Dialect,
+    slot: Slot<'_>,
+    depth: usize,
+    visit: &mut dyn FnMut(Step, Slot<'_>, &mut Value),
+) {
     let context = slot.context;
     let Some(mapping) = value.as_mapping_mut() else {
         return;
@@ -610,7 +633,7 @@ fn walk_traversal(
     traversal: Traversal,
     path: &str,
     depth: usize,
-    visit: &mut dyn FnMut(Slot<'_>, &mut Value),
+    visit: &mut dyn FnMut(Step, Slot<'_>, &mut Value),
 ) {
     match traversal {
         Traversal::Literal => {}
@@ -725,16 +748,21 @@ mod tests {
         assert!(field(Context::Schema, Dialect::V3_1, "nullable").is_some());
     }
 
-    /// The walk visits each object once, a parent before its children, and
-    /// enters a key that the visit adds.
+    /// The walk enters each object before its children and leaves it after
+    /// them, and enters a key that the visit adds on entering.
     #[test]
-    fn the_walk_visits_parents_first_and_enters_added_keys() {
+    fn the_walk_enters_parents_first_and_leaves_them_last() {
         let mut value: Value = serde_yaml::from_str(
             "openapi: 3.1.0\npaths:\n  /a:\n    get:\n      responses:\n        200:\n          description: ok\ncomponents:\n  schemas:\n    A:\n      properties:\n        b: {type: string}\n      example: {properties: {}}\n",
         )
         .expect("parse YAML");
         let mut seen = Vec::new();
-        walk_mut(&mut value, Dialect::V3_1, &mut |slot, node| {
+        let mut left = Vec::new();
+        walk_mut(&mut value, Dialect::V3_1, &mut |step, slot, node| {
+            if step == Step::Leave {
+                left.push(slot.path.to_owned());
+                return;
+            }
             seen.push((slot.context, slot.path.to_owned()));
             if slot.path == "/components/schemas/A/properties/b" {
                 let mapping = node.as_mapping_mut().expect("a mapping");
@@ -761,5 +789,11 @@ mod tests {
             seen.iter()
                 .any(|(context, path)| return *context == Context::PropertySchema && path.ends_with("/b"))
         );
+        assert_eq!(
+            left.iter().take(2).map(String::as_str).collect::<Vec<_>>(),
+            vec!["/paths/~1a/get/responses/200", "/paths/~1a/get/responses"]
+        );
+        assert_eq!(left.last().map(String::as_str), Some(""));
+        assert_eq!(left.len(), paths.len());
     }
 }

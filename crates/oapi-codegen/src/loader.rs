@@ -240,9 +240,9 @@ impl Spec {
         let dialect = Dialect::of(&document, &value)?;
         check_top_level_keys(&value)?;
         let mut value = value;
-        dialect.translate(&document, &mut value)?;
+        let moves = dialect.translate(&document, &mut value)?;
         let raw = RawDocuments::new(path);
-        let inspected = crate::coverage::check(&document, dialect, &value, &run, &raw)?;
+        let inspected = crate::coverage::check(&document, dialect, &moves, &value, &run, &raw)?;
         let external_uses = settle_external_uses(inspected.external_uses, &run, &raw);
         crate::coverage::wrap_described_refs(&mut value, &inspected.described_refs);
         let inner: OpenAPI = serde_yaml::from_value(value).map_err(|source| {
@@ -303,7 +303,7 @@ impl Spec {
         let dialect = Dialect::of(file, &value)?;
         check_top_level_keys(&value)?;
         let mut value = value;
-        dialect.translate(file, &mut value)?;
+        let moves = dialect.translate(file, &mut value)?;
         // The root document's operations reach into this document, directly
         // or through other documents, so the inspection reads the components
         // they reach as used, and nothing else. The uses were settled when the
@@ -314,7 +314,7 @@ impl Spec {
             referenced_uses,
             ..self.run.clone()
         };
-        let inspected = crate::coverage::check(file, dialect, &value, &run, &self.raw)?;
+        let inspected = crate::coverage::check(file, dialect, &moves, &value, &run, &self.raw)?;
         crate::coverage::wrap_described_refs(&mut value, &inspected.described_refs);
         let parsed: OpenAPI = serde_yaml::from_value(value).map_err(|source| {
             return Error::ParseRefFile {
