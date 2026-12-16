@@ -14,6 +14,7 @@
 //! | a `true` schema                          | `{}`                                  |
 //! | `contentEncoding: base64`                | `format: byte`                        |
 //! | non-JSON `contentMediaType`, no `type`   | `type: string`, `format: binary`      |
+//! | `text/` `contentMediaType`, no `type`    | `type: string`                        |
 //! | no `paths`, an operation with no `responses` | `paths: {}`, `responses: {}`      |
 //!
 //! 3.1 removed `nullable` and the boolean `exclusiveMinimum` and
@@ -31,6 +32,7 @@
 //! from its row in [`crate::catalogue`].
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use serde_yaml::Mapping;
 use serde_yaml::Value;
@@ -74,6 +76,10 @@ const DESCRIPTIONS: [&str; 7] = [
     "externalDocs",
 ];
 
+/// The keys of [`DESCRIPTIONS`] that only document: where two schemas that
+/// apply to one value both write one, either reads as well as the other.
+const DOCUMENTATION: [&str; 4] = ["description", "title", "example", "externalDocs"];
+
 /// The keys beside a non-schema `$ref` that 3.1 defines. Each overrides the
 /// documentation of the referenced component, and the generator emits no
 /// documentation of a referenced parameter, body, or response.
@@ -98,7 +104,7 @@ pub(crate) fn translate(document: &str, value: &mut Value) -> Result<Moves> {
         problems: Diagnostics::new(),
         replaced: Vec::new(),
         moves: Moves::new(),
-        null_members: Vec::new(),
+        null_members: HashSet::new(),
     };
     catalogue::walk_mut(value, Dialect::V3_1, &mut |step, slot, node| match step {
         Step::Enter => translation.enter(slot, node),
@@ -121,7 +127,7 @@ struct Translation<'a> {
     moves: Moves,
     /// The paths of the `null` members of each `oneOf` and `anyOf`. The
     /// union reads them, so they are left as written until it drops them.
-    null_members: Vec<String>,
+    null_members: HashSet<String>,
 }
 
 impl Translation<'_> {
@@ -157,7 +163,7 @@ impl Translation<'_> {
             let union = pointer(slot.path, key);
             for (index, member) in members.iter().enumerate() {
                 if is_null_member(member) {
-                    self.null_members.push(pointer(&union, &index.to_string()));
+                    self.null_members.insert(pointer(&union, &index.to_string()));
                 }
             }
         }
@@ -237,7 +243,7 @@ impl Translation<'_> {
 
     fn schema(&mut self, slot: Slot<'_>, node: &mut Value) {
         let path = slot.path;
-        if self.null_members.iter().any(|member| return member == path) {
+        if self.null_members.contains(path) {
             return;
         }
         if let Value::Bool(admits) = node {
@@ -268,8 +274,10 @@ impl Translation<'_> {
         self.wrap_reference(path, mapping);
         self.types(path, mapping, replaced);
         self.constant(path, mapping, replaced);
-        self.null_members(path, mapping, replaced);
+        // Before the union: a member that joins the schema keeps the `enum`
+        // that its own translation already settled.
         exclude_null(mapping);
+        self.null_members(path, mapping, replaced);
         exclusive_bounds(mapping);
         content(mapping);
     }
@@ -376,12 +384,13 @@ impl Translation<'_> {
     /// Rewrite the `null` members of a `oneOf` or `anyOf` as `nullable`.
     ///
     /// The schema admits `null` when a `null` member does and the keywords
-    /// beside the union let `null` through: a `type` that is not nullable, or
-    /// an `enum` without `null`, keeps it out. A `oneOf` admits a value that
-    /// exactly one member admits, so a second member that admits `null` keeps
-    /// it out too. One member left is the value that may be null: it takes
-    /// the place of the union when the schema says nothing else about the
-    /// value, and is otherwise the one member of an `allOf`, as 3.0 writes a
+    /// beside the union let `null` through: a `type` that is not nullable, an
+    /// `enum` without `null`, or an `allOf` member that is not nullable keeps
+    /// it out. A `oneOf` admits a value that exactly one member admits, so a
+    /// second member that admits `null` keeps it out too. One member left is
+    /// the value that may be null: it takes the place of the union when the
+    /// schema says nothing else about the value, joins an `allOf` beside the
+    /// union, and is otherwise the one member of an `allOf`, as 3.0 writes a
     /// nullable composition. Two or more stay a union.
     fn null_members(&mut self, path: &str, mapping: &mut Mapping, replaced: bool) {
         for key in ["oneOf", "anyOf"] {
@@ -392,7 +401,7 @@ impl Translation<'_> {
                 continue;
             }
             // The members that admit `null`: each `null` member, and each
-            // other member that its own translation made nullable.
+            // other member that admits it, as far as the member says.
             let mut nulls: usize = 0;
             let mut kept: Vec<usize> = Vec::new();
             for (index, member) in std::mem::take(members).into_iter().enumerate() {
@@ -400,7 +409,7 @@ impl Translation<'_> {
                     nulls = nulls.saturating_add(1);
                     continue;
                 }
-                if member.get("nullable") == Some(&Value::Bool(true)) {
+                if member_admits_null(&member) {
                     nulls = nulls.saturating_add(1);
                 }
                 kept.push(index);
@@ -416,12 +425,9 @@ impl Translation<'_> {
                     mapping.remove(key);
                 }
                 [] => self.reject_null_only(&union),
-                [_] if mapping.contains_key("allOf") => {
-                    self.reject(
-                        &union,
-                        format!("a `{key}` of one value and `null` beside an `allOf` has no 3.0 form"),
-                        format!("Move the members of the `allOf` into the member of the `{key}` that is not `null`."),
-                    );
+                [written] if mapping.contains_key("allOf") => {
+                    let at = pointer(&union, &written.to_string());
+                    self.join_all_of(path, key, &at, mapping);
                 }
                 [written] => {
                     let at = pointer(&union, &written.to_string());
@@ -440,6 +446,24 @@ impl Translation<'_> {
                 }
             }
         }
+    }
+
+    /// Add the one member left of a union, written at `written`, to the
+    /// `allOf` beside the union. The value must match both, as it must match
+    /// the union and the `allOf` in 3.1.
+    fn join_all_of(&mut self, path: &str, key: &str, written: &str, mapping: &mut Mapping) {
+        let Some(Value::Sequence(mut members)) = mapping.remove(key) else {
+            return;
+        };
+        let Some(member) = members.pop() else {
+            return;
+        };
+        let Some(Value::Sequence(all_of)) = mapping.get_mut("allOf") else {
+            return;
+        };
+        let now = pointer(&pointer(path, "allOf"), &all_of.len().to_string());
+        all_of.push(member);
+        self.moves.record(vec![(now, written.to_owned())]);
     }
 
     /// Put the one member left of a nullable union, written at `written`, in
@@ -463,8 +487,11 @@ impl Translation<'_> {
                     .keys()
                     .all(|key| return key.as_str() == Some("nullable") || describes(key))
                 && member.keys().all(|key| {
-                    // The union decides `nullable`, so the member's never joins.
-                    return key.as_str() == Some("nullable") || !mapping.contains_key(key) || describes(key);
+                    // The union decides `nullable`, so the member's never
+                    // joins. A key both write must only document, so that the
+                    // schema's may win: a `readOnly` or `writeOnly` the member
+                    // writes still holds beside the schema's.
+                    return key.as_str() == Some("nullable") || !mapping.contains_key(key) || documents(key);
                 });
         });
         if let Some(member) = joins {
@@ -573,11 +600,42 @@ impl Translation<'_> {
 }
 
 /// Whether the keywords beside a union let `null` through: the schema's
-/// `type`, if it writes one, is nullable, and its `enum`, if it writes one,
-/// holds `null`.
+/// `type`, if it writes one, is nullable, its `enum`, if it writes one, holds
+/// `null`, and each member of its `allOf` is nullable.
+///
+/// A `$ref` member of the `allOf`, such as a `$ref` written beside the union,
+/// reads as a schema that keeps `null` out. The translation does not follow a
+/// `$ref`, and the schema it names is nearly always an object.
 fn null_passes(mapping: &Mapping) -> bool {
     let typed = mapping.contains_key("type") && mapping.get("nullable") != Some(&Value::Bool(true));
-    return !typed && enum_admits_null(mapping);
+    let all_of = mapping.get("allOf").and_then(Value::as_sequence).is_none_or(|members| {
+        return members
+            .iter()
+            .all(|member| return member.get("nullable") == Some(&Value::Bool(true)));
+    });
+    return !typed && all_of && enum_admits_null(mapping);
+}
+
+/// Whether a translated member of a union admits `null`: it is nullable, its
+/// `enum` holds `null`, or it says nothing that keeps `null` out, as a
+/// member that only constrains strings, numbers, objects, or arrays does.
+///
+/// A member that applies another schema, through a `$ref` or a composition,
+/// reads as one that keeps `null` out. The translation does not follow a
+/// `$ref`, and the schema it names is nearly always an object.
+fn member_admits_null(member: &Value) -> bool {
+    let Some(mapping) = member.as_mapping() else {
+        return false;
+    };
+    if mapping.get("nullable") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    if mapping.contains_key("enum") {
+        return enum_admits_null(mapping);
+    }
+    return !["type", "$ref", "allOf", "oneOf", "anyOf", "not", "const"]
+        .iter()
+        .any(|key| return mapping.contains_key(*key));
 }
 
 /// Whether the schema's `enum`, if it writes one, holds `null`.
@@ -598,6 +656,12 @@ fn describes(key: &Value) -> bool {
         .as_str()
         .is_some_and(|key| return key.starts_with("x-") || DESCRIPTIONS.contains(&key))
         || documents_only(key);
+}
+
+/// Whether a key only documents the value, so that one schema's may stand
+/// for another's.
+fn documents(key: &Value) -> bool {
+    return key.as_str().is_some_and(|key| return DOCUMENTATION.contains(&key)) || documents_only(key);
 }
 
 /// Drop the `nullable` that the translation set when an `enum` beside it
@@ -685,13 +749,20 @@ fn exclusive_bounds(mapping: &mut Mapping) {
             continue;
         };
         if integer && !bound.is_i64() && !bound.is_u64() {
+            // Past 2^53 a float no longer holds every integer, and the next
+            // one may round back onto the bound. Such a bound stays as written.
             let next = bound.as_f64().and_then(|bound| {
                 let next = if tighter == Ordering::Greater {
                     bound.floor() + 1.0_f64
                 } else {
                     bound.ceil() - 1.0_f64
                 };
-                return next.to_string().parse::<i64>().ok();
+                let moved = if tighter == Ordering::Greater {
+                    next > bound
+                } else {
+                    next < bound
+                };
+                return moved.then(|| return next.to_string().parse::<i64>().ok()).flatten();
             });
             if let Some(next) = next.map(serde_yaml::Number::from) {
                 let inclusive_holds = mapping.get(inclusive).is_some_and(|other| {
@@ -737,8 +808,10 @@ fn compare(left: &serde_yaml::Number, right: &serde_yaml::Number) -> Option<Orde
 /// of that media type, and stays a string. A `format` the document writes
 /// wins, and the content keywords beside it only document.
 ///
-/// A JSON media type, or a `contentSchema`, says the value is JSON, which a
-/// schema with no `type` admits in any form, so such a schema stays untyped.
+/// A JSON media type says the value is JSON, which a schema with no `type`
+/// admits in any form, so such a schema stays untyped. A `text/` media type
+/// is text, which is a string. A `contentSchema` describes the content once
+/// decoded, and changes neither.
 fn content(mapping: &mut Mapping) {
     let format = mapping.get("format").and_then(Value::as_str);
     let encoding = mapping.get("contentEncoding").and_then(Value::as_str);
@@ -749,21 +822,33 @@ fn content(mapping: &mut Mapping) {
     }
     let media = mapping.get("contentMediaType").and_then(Value::as_str);
     let raw = media.is_some_and(|media| return !is_json(media))
-        && !mapping.contains_key("contentSchema")
         && !mapping.contains_key("contentEncoding")
         && !mapping.contains_key("type")
         && format.is_none_or(|format| return format == "binary");
+    let text = media.is_some_and(is_text);
     if raw {
         mapping.insert(Value::from("type"), Value::from("string"));
-        mapping.insert(Value::from("format"), Value::from("binary"));
+        if !text {
+            mapping.insert(Value::from("format"), Value::from("binary"));
+        }
     }
 }
 
 /// Whether a media type is JSON: `application/json`, or a type with the
 /// `+json` suffix, whatever its parameters.
 fn is_json(media: &str) -> bool {
-    let essence = media.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let essence = essence(media);
     return essence == "application/json" || essence.ends_with("+json");
+}
+
+/// Whether a media type is text: a type of the `text/` top-level type.
+fn is_text(media: &str) -> bool {
+    return essence(media).starts_with("text/");
+}
+
+/// A media type without its parameters, in lower case.
+fn essence(media: &str) -> String {
+    return media.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
 }
 
 #[cfg(test)]
@@ -947,9 +1032,60 @@ mod tests {
                 "{contentMediaType: 'application/problem+json; charset=utf-8'}",
                 "{contentMediaType: 'application/problem+json; charset=utf-8'}",
             ),
+            // Text is a string, and a `contentSchema` describes the decoded
+            // content, not the value.
             (
-                "{contentMediaType: text/csv, contentSchema: {type: array}}",
-                "{contentMediaType: text/csv, contentSchema: {type: array}}",
+                "{contentMediaType: text/csv}",
+                "{contentMediaType: text/csv, type: string}",
+            ),
+            (
+                "{contentMediaType: application/cbor, contentSchema: {type: object}}",
+                "{contentMediaType: application/cbor, contentSchema: {type: object}, type: string, format: binary}",
+            ),
+            // The one member left joins an `allOf` beside the union, and a
+            // member of the `allOf` that keeps `null` out keeps it out.
+            (
+                "{allOf: [{type: object}], anyOf: [{type: string}, {type: 'null'}]}",
+                "{allOf: [{type: object}, {type: string}]}",
+            ),
+            (
+                "{$ref: '#/components/schemas/T', oneOf: [{required: [a]}, {type: 'null'}]}",
+                "{allOf: [{$ref: '#/components/schemas/T'}, {required: [a]}]}",
+            ),
+            (
+                "{allOf: [{type: string}], anyOf: [{type: integer}, {type: boolean}, {type: 'null'}]}",
+                "{allOf: [{type: string}], anyOf: [{type: integer}, {type: boolean}]}",
+            ),
+            (
+                "{allOf: [{type: [string, 'null']}], anyOf: [{minLength: 1}, {type: 'null'}]}",
+                "{allOf: [{type: string, nullable: true}, {minLength: 1}], nullable: true}",
+            ),
+            // A member's own `enum` joins the nullable schema as it was.
+            (
+                "{anyOf: [{const: ok}, {type: 'null'}]}",
+                "{type: string, enum: [ok], nullable: true}",
+            ),
+            (
+                "{anyOf: [{type: string, enum: [red, blue]}, {type: 'null'}]}",
+                "{type: string, enum: [red, blue], nullable: true}",
+            ),
+            (
+                "{anyOf: [{type: [string, 'null'], enum: [s, m]}, {type: 'null'}]}",
+                "{type: string, enum: [s, m], nullable: true}",
+            ),
+            // A `oneOf` member that admits `null` without saying `nullable`
+            // still matches it a second time.
+            ("{oneOf: [{minLength: 1}, {type: 'null'}]}", "{minLength: 1}"),
+            ("{oneOf: [{enum: [a, null]}, {type: 'null'}]}", "{enum: [a, null]}"),
+            // A key both write that does more than document keeps the member
+            // apart.
+            (
+                "{writeOnly: false, anyOf: [{type: string, writeOnly: true}, {type: 'null'}]}",
+                "{writeOnly: false, nullable: true, allOf: [{type: string, writeOnly: true}]}",
+            ),
+            (
+                "{type: integer, exclusiveMinimum: 9007199254740992.0}",
+                "{type: integer, exclusiveMinimum: true, minimum: 9007199254740992.0}",
             ),
         ] {
             assert_eq!(schema(written).expect(written), yaml(expected), "{written}");
@@ -971,10 +1107,6 @@ mod tests {
             ),
             ("{const: a, enum: [a, b]}", "/components/schemas/S/const"),
             ("{oneOf: [{type: 'null'}]}", "/components/schemas/S/oneOf"),
-            (
-                "{allOf: [{type: object}], anyOf: [{type: string}, {type: 'null'}]}",
-                "/components/schemas/S/anyOf",
-            ),
             (
                 "{type: object, properties: {a: false}}",
                 "/components/schemas/S/properties/a",

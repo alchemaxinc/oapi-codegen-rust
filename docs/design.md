@@ -288,15 +288,19 @@ becomes that counterpart:
 | a `true` schema                                   | `{}`                                   |
 | `contentEncoding: base64`                         | `format: byte`                         |
 | a non-JSON `contentMediaType` with no `type`      | `type: string`, `format: binary`       |
+| a `text/` `contentMediaType` with no `type`       | `type: string`                         |
 | no `paths`, an operation with no `responses`      | `paths: {}`, `responses: {}`           |
 
 The union rules follow what 3.1 admits. A union admits `null` only when the keywords
-beside it let `null` through: a `type` without `null`, or an `enum` without `null`,
-keeps it out, and so does a `oneOf` in which two members admit `null`. The one
-member left of a nullable union takes the union's place when the schema says
-nothing else that constrains the value, and is otherwise the one member of an
-`allOf`. A `contentMediaType` of JSON, or a `contentSchema`, says the value is
-JSON in any form, so such a schema stays untyped. An integer past a bound that is
+beside it let `null` through: a `type` without `null`, an `enum` without `null`, or
+an `allOf` member that is not nullable keeps it out, and so does a `oneOf` in which
+two members admit `null`. A `$ref` reads as a schema that keeps `null` out, since
+the translation does not follow it. The one member left of a nullable union takes
+the union's place when the schema says nothing else that constrains the value. It
+joins an `allOf` beside the union, and is otherwise the one member of an `allOf`.
+A `contentMediaType` of JSON says the value is JSON in any form, so such a schema
+stays untyped. A `contentSchema` describes the content once decoded, and changes
+nothing. An integer past a bound that is
 not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as an
 inclusive bound.
 
@@ -311,9 +315,9 @@ security scheme are such errors. So is a JSON Schema keyword that changes the
 shape of a value, such as `prefixItems`, `patternProperties`, or `if`. A custom
 `x-rust-type` reads the whole value, so these constructs are allowed below one.
 
-Every error and warning names the node where the document writes it. The
-translation rewrites a node after the nodes inside it, so its own errors name the
-document's pointers. A rewrite that moves nodes, such as dropping a `null` member
+Every error and warning of the translation and of the inspection names the node
+where the document writes it. The translation rewrites a node after the nodes
+inside it, so its own errors name the document's pointers. A rewrite that moves nodes, such as dropping a `null` member
 or wrapping a `$ref`, records each move, and the inspection after the
 translation reports through those records.
 
