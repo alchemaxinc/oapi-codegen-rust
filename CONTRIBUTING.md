@@ -29,7 +29,7 @@ three and fails on a difference. CI runs the same target.
 
 ## A new construct needs a row and a fixture
 
-`TEST_TABLE` in `crates/oapi-codegen/tests/coverage.rs` lists every OpenAPI 3.0
+`TEST_TABLE` in `crates/oapi-codegen/tests/coverage.rs` lists every OpenAPI
 construct. Each one is Supported, Unsupported, Ignored, or Planned. Nothing is
 unknown, and a test fails when a construct has no entry.
 
@@ -39,6 +39,26 @@ A new fixture needs four registrations, or the tests fail:
 2. Its stem in the matching fixture list, such as `COMBINED_FIXTURES`.
 3. Its stem in the matching `generated_tests!` macro call.
 4. Its module in `tests/generated.rs`.
+
+A fixture in a newer OpenAPI version that rewrites a 3.0 fixture needs only an
+entry in `PARITY_FIXTURES`. The test asserts that both generate the same code,
+so the 3.0 fixture's committed output covers both.
+
+## A new OpenAPI version
+
+The generator reads every version through its 3.0 form. Read
+[the design](docs/design.md#openapi-versions-and-the-version-gate) first. A new
+version needs:
+
+1. A `Dialect` variant and its translation module in
+   `crates/oapi-codegen/src/dialect/`. The translation rewrites what the version
+   adds and hands the document to the translation of the version before it.
+2. A row in `crates/oapi-codegen/src/catalogue.rs` for every key the version
+   adds, marked `.since(...)` with the version.
+3. `TEST_TABLE` rows prefixed with the version, such as `oas31.`, and parity
+   fixtures that rewrite existing 3.0 fixtures in the new version.
+4. The version in `.github/openapi-versions.json` and in the README support
+   table.
 
 ## Commits and branches
 

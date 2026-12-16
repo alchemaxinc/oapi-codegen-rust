@@ -248,28 +248,81 @@ server and a client then write all four without a path beside them. The generate
 file holds `Ok(Ok)`, `Ok(Some)`, and a `NotFound(None)` variant a few lines above
 a plain prelude `None`.
 
-## OpenAPI 3.0 only, and the version gate
+## OpenAPI versions, and the version gate
 
-The generator reads OpenAPI 3.0 documents through the `openapiv3` crate. Every
-document must declare a `3.0.x` version in its `openapi:` key. A document that
-declares any other version is an error.
+The generator reads OpenAPI 3.0 and 3.1. Every document must declare a patch
+release of one of them in its `openapi:` key. A document that declares any other
+version is an error.
 
-The generator does not read a newer document as a 3.0 document, because the
-dialects overlap. A newer document whose every construct also parses as 3.0 would
-generate without a message. One newer construct in that same document then fails
-with a message that names a YAML shape and not a version. The gate reports the
-version instead.
+The generator does not read a document of another version as one it supports,
+because the versions overlap. A newer document whose every construct also parses
+as 3.0 would generate without a message. One newer construct in that same
+document then fails with a message that names a YAML shape and not a version. The
+gate reports the version instead.
 
 The gate reads the `openapi:` key before it reads the rest of the document, which
 is what makes the second case report correctly.
 
 The gate applies to a referenced file as well. A file that `$ref` reaches is a
-document of its own and declares its own version, so a newer fragment inside a
-3.0 document is the same overlap as a newer root document.
+document of its own and declares its own version. A 3.1 file may serve a 3.0
+document and the reverse, and each is read in the version it declares.
 
-Support for a newer version is a question of the parser behind the generator, and
-this document does not track it. Read the version table in the root
-[README](../README.md) for the current state.
+### One form for every version
+
+The parser behind the generator, `openapiv3`, reads 3.0. A 3.1 document is
+translated into its 3.0 form before anything else reads it, and the inspection,
+the lowering, and the emitters see that one form. The translation lives in
+`crates/oapi-codegen/src/dialect/`.
+
+The translation is exact or it fails. Each 3.1 construct with a 3.0 counterpart
+becomes that counterpart:
+
+| 3.1                                               | 3.0                                    |
+| ------------------------------------------------- | -------------------------------------- |
+| `type: [T, "null"]`                               | `type: T`, `nullable: true`            |
+| a `oneOf` or `anyOf` with a `type: "null"` member | the other members, `nullable: true`    |
+| `const: v`                                        | `enum: [v]`, typed by the value        |
+| `exclusiveMinimum: n`                             | `minimum: n`, `exclusiveMinimum: true` |
+| `$ref` beside other keywords                      | `allOf: [{$ref}]` beside the keywords  |
+| a `true` schema                                   | `{}`                                   |
+| `contentEncoding: base64`                         | `format: byte`                         |
+| `contentMediaType` with no `type`                 | `type: string`, `format: binary`       |
+| no `paths`, an operation with no `responses`      | `paths: {}`, `responses: {}`           |
+
+A 3.1 document therefore generates the code its 3.0 spelling generates, byte for
+byte. Parity fixtures pin this: each rewrites a 3.0 fixture in 3.1, and a test
+asserts that both generate the same output.
+
+A construct with no 3.0 counterpart is an error that names its location and a
+remedy, and the generator does not read it as something close. A schema of two
+types, a schema that admits only `null`, a `false` schema, and a `mutualTLS`
+security scheme are such errors. So is a JSON Schema keyword that changes the
+shape of a value, such as `prefixItems`, `patternProperties`, or `if`. A custom
+`x-rust-type` reads the whole value, so these constructs are allowed below one.
+
+3.1 removed `nullable` and the boolean `exclusiveMinimum` and `exclusiveMaximum`.
+A 3.1 validator ignores the first and rejects the second, so a 3.1 document that
+keeps either means something other than its author wrote. Both are errors, and
+the message gives the 3.1 spelling.
+
+A JSON Schema keyword that only validates, such as `contains` or
+`unevaluatedProperties`, leaves the Rust type faithful and produces a warning
+that the generated code does not enforce it. Annotations such as `examples` and
+`$comment` are omitted, as 3.0 annotations are.
+
+In 3.1 a `$ref` applies beside the keywords around it, so the 3.0 warning about
+ignored siblings does not apply to a 3.1 schema. A keyword beside the `$ref` of a
+parameter, a body, or a response is still ignored, apart from the `summary` and
+`description` that 3.1 allows there.
+
+### Adding a version
+
+A version translates into the version before it, and the rest of the pipeline is
+unchanged. Support for 3.2 is a translation from 3.2 to 3.1 in front of the
+existing one, plus rows for the keys 3.2 adds. The key catalogue in
+`crates/oapi-codegen/src/catalogue.rs` marks each key with the version that
+defines it. The walk that the translation uses reaches the objects behind such a
+key, and an older document that writes the key learns which version defines it.
 
 A document must also declare no `webhooks:` key. That key carries operations,
 and the generator emits no handler for them. Silence about the key reads as "the
@@ -282,8 +335,8 @@ The inspection covers the root document and each referenced document that the
 loader reads. It runs before filtering, so an excluded operation cannot hide an
 invalid key.
 
-The catalogue in `crates/oapi-codegen/src/coverage.rs` distinguishes handled keys, annotations, and
-unsupported features. An unknown key is an error with the document name and a
+The catalogue in `crates/oapi-codegen/src/catalogue.rs` distinguishes handled keys, annotations, and
+unsupported features, for each OpenAPI version. An unknown key is an error with the document name and a
 JSON pointer. An invalid object, map, or array structure is also an error.
 The generator reports independent key errors together, before it writes
 output.
@@ -298,8 +351,8 @@ These include document information, schema titles, external documentation, and
 examples. Compatibility extensions with an `x-go-` prefix are also intentionally
 ignored. Other unhandled extensions produce warnings.
 
-OpenAPI 3.0 ignores each keyword beside a `$ref`, and each one produces a
-warning. A `description` beside the `$ref` of a property is the exception. It
+OpenAPI 3.0 ignores each keyword beside a `$ref`, and in a 3.0 document each one
+produces a warning. A `description` beside the `$ref` of a property is the exception. It
 changes no value and no type, so the generator keeps it as the documentation of
 the field. A cross-file `$ref` is not included, because it does not resolve at a
 property.

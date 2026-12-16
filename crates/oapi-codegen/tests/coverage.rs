@@ -1,6 +1,6 @@
-//! Single source of truth for OpenAPI 3.0 schema-feature coverage.
+//! Single source of truth for OpenAPI schema-feature coverage.
 //!
-//! For every OpenAPI 3.0 construct the models generator must do exactly one of:
+//! For every OpenAPI construct the models generator must do exactly one of:
 //! generate Rust ([`Status::Supported`]), reject it with a documented error
 //! ([`Status::Unsupported`]), recognise but intentionally drop it
 //! ([`Status::Ignored`]), or defer it to server/client generation
@@ -14,6 +14,11 @@
 //!  2. The [`anchor`] module matches every `openapiv3` schema enum without a
 //!     wildcard, so adding a variant upstream fails to compile until it is
 //!     handled and catalogued here.
+//!
+//! A newer OpenAPI version reaches the generator through its 3.0 form, so its
+//! rows are the constructs it writes differently, prefixed with its version
+//! (`oas31.`). [`PARITY_FIXTURES`] pairs a newer document with the 3.0 document
+//! it translates to, and asserts that both generate the same code.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -43,7 +48,7 @@ struct Feature {
     fixture: Option<&'static str>,
 }
 
-/// The complete catalogue of OpenAPI 3.0 schema features and their handling.
+/// The complete catalogue of OpenAPI schema features and their handling.
 const TEST_TABLE: &[Feature] = &[
     Feature {
         element: "schema.anyOf.accessor-collision",
@@ -503,12 +508,18 @@ const TEST_TABLE: &[Feature] = &[
         status: Status::Planned,
         fixture: None,
     },
-    // Document version and top-level keys. The generator reads 3.0 only, and it
-    // rejects any other version rather than reading whatever subset parses.
+    // Document version and top-level keys. The generator reads the versions in
+    // the README's support table, and it rejects any other version rather than
+    // reading whatever subset parses.
     Feature {
         element: "doc.openapi.3.0",
         status: Status::Supported,
         fixture: Some("primitive_scalars"),
+    },
+    Feature {
+        element: "doc.openapi.3.1",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
     },
     Feature {
         element: "doc.openapi.other",
@@ -519,16 +530,224 @@ const TEST_TABLE: &[Feature] = &[
     // fixtures cover the two sides of the gate: one document that would parse as
     // 3.0 and one that would not.
     Feature {
-        element: "doc.openapi.other.31-syntax",
+        element: "doc.openapi.other.newer-syntax",
         status: Status::Unsupported,
-        fixture: Some("unsupported_spec_version_31_syntax"),
+        fixture: Some("unsupported_spec_version_newer_syntax"),
+    },
+    // A key of a newer version in an older document is unknown there, and the
+    // error names the version that defines it.
+    Feature {
+        element: "doc.key.newer-version",
+        status: Status::Unsupported,
+        fixture: Some("unsupported_31_key_in_30_document"),
     },
     Feature {
         element: "doc.webhooks",
         status: Status::Unsupported,
         fixture: Some("unsupported_webhooks"),
     },
+    // OpenAPI 3.1. Each row is a construct 3.1 writes differently from 3.0. A
+    // supported one is translated into its 3.0 form (see `src/dialect/v3_1.rs`),
+    // and the parity fixtures assert that the form generates the same code.
+    Feature {
+        element: "oas31.doc.paths.optional",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.doc.operation.responses.optional",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.doc.jsonSchemaDialect.base",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.doc.jsonSchemaDialect.other",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_schema_dialect"),
+    },
+    Feature {
+        element: "oas31.doc.info.summary",
+        status: Status::Ignored,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.doc.license.identifier",
+        status: Status::Ignored,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.doc.reference.summary-description",
+        status: Status::Ignored,
+        fixture: None,
+    },
+    Feature {
+        element: "oas31.doc.components.pathItems",
+        status: Status::Planned,
+        fixture: None,
+    },
+    Feature {
+        element: "oas31.securityScheme.mutualTLS",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_mutual_tls"),
+    },
+    Feature {
+        element: "oas31.schema.type.list",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.type.list.null",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.type.list.several",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_multiple_types"),
+    },
+    Feature {
+        element: "oas31.schema.type.null-only",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_null_only"),
+    },
+    Feature {
+        element: "oas31.schema.union.null-member",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.nullable.removed",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_nullable_keyword"),
+    },
+    Feature {
+        element: "oas31.schema.const",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.const.with-enum",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_const_and_enum"),
+    },
+    Feature {
+        element: "oas31.schema.exclusiveBound.number",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.exclusiveBound.boolean",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_boolean_exclusive_bound"),
+    },
+    Feature {
+        element: "oas31.schema.ref.siblings",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.boolean.true",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.boolean.false",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_false_schema"),
+    },
+    Feature {
+        element: "oas31.schema.contentEncoding.base64",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.contentMediaType.raw",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.contentMediaType.text",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.x-rust-type.several-types",
+        status: Status::Supported,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    Feature {
+        element: "oas31.schema.annotations",
+        status: Status::Ignored,
+        fixture: Some("oas31_schema_keywords"),
+    },
+    // Validation keywords that leave the Rust type faithful. The inspection
+    // warns that the generated code does not enforce them.
+    Feature {
+        element: "oas31.schema.validation-only",
+        status: Status::Ignored,
+        fixture: None,
+    },
+    // Keywords that change the shape of a value in a way the generator cannot
+    // represent: `prefixItems`, `patternProperties`, `dependentSchemas`,
+    // `if`/`then`/`else`, and the dynamic and `$id` references.
+    Feature {
+        element: "oas31.schema.shape-keywords",
+        status: Status::Unsupported,
+        fixture: Some("oas31_unsupported_prefix_items"),
+    },
 ];
+
+/// Pairs of a document of a newer OpenAPI version and the 3.0 document it
+/// translates to, with the configuration both generate under. Each pair must
+/// generate the same code, which pins the translation to the exact 3.0 form.
+///
+/// The 3.0 side is a fixture of its own, with a committed output, so the newer
+/// side needs none.
+const PARITY_FIXTURES: &[Parity] = &[
+    Parity {
+        newer: "oas31_nullable",
+        base: "nullable",
+        mode: Mode::Models,
+    },
+    Parity {
+        newer: "oas31_value_constraints",
+        base: "value_constraints",
+        mode: Mode::Models,
+    },
+    Parity {
+        newer: "oas31_server_multipart_body",
+        base: "server_multipart_body",
+        mode: Mode::Server,
+    },
+    Parity {
+        newer: "oas31_combined_inline_nullable",
+        base: "combined_inline_nullable",
+        mode: Mode::Combined,
+    },
+];
+
+/// One pair of [`PARITY_FIXTURES`].
+struct Parity {
+    /// The fixture stem of the newer document.
+    newer: &'static str,
+    /// The fixture stem of the 3.0 document it translates to.
+    base: &'static str,
+    /// What both generate.
+    mode: Mode,
+}
+
+/// The configuration a parity pair generates under, matching the one the 3.0
+/// fixture's own test uses.
+#[derive(Debug, Clone, Copy)]
+enum Mode {
+    Models,
+    Server,
+    Combined,
+}
 
 /// Server fixtures whose generated axum interface is compile-checked against a
 /// committed file.
@@ -784,6 +1003,7 @@ generated_tests!(
     string_formats,
     value_constraints,
     type_name_collisions,
+    oas31_schema_keywords,
 );
 
 /// The generated `#[test]`s must cover exactly the supported fixtures, so a new
@@ -2461,16 +2681,16 @@ fn unsupported_features_are_rejected() {
 /// version**, and not for whatever else the parser trips over first.
 ///
 /// `unsupported_features_are_rejected` asserts `is_err()` only, so it passes on
-/// any error at all. That is too weak here. A 3.1 document holding a 3.1-only
-/// construct fails the typed 3.0 parse with `invalid type: sequence, expected a
+/// any error at all. That is too weak here. A newer document holding a construct
+/// 3.0 lacks fails the typed 3.0 parse with `invalid type: sequence, expected a
 /// string`, which names no version and gives the author no remedy. The version
-/// gate therefore reads `openapi:` from the untyped tree, before that parse, and
-/// this test pins the ordering. Both fixtures must report the same variant: one
-/// would parse as 3.0, and one would not.
+/// gate therefore reads `openapi:` from the untyped tree, before the translation
+/// and the parse, and this test pins the ordering. Both fixtures must report the
+/// same variant: one would parse as 3.0, and one would not.
 #[test]
-fn a_3_1_document_is_rejected_for_its_version_and_not_by_the_parser() {
+fn an_unsupported_version_is_rejected_for_its_version_and_not_by_the_parser() {
     let dir = tests_dir();
-    for stem in ["unsupported_spec_version", "unsupported_spec_version_31_syntax"] {
+    for stem in ["unsupported_spec_version", "unsupported_spec_version_newer_syntax"] {
         let fixture = dir.join("fixtures").join(format!("{stem}.yaml"));
         // No `return` on this arm: `panic!` diverges, so `implicit_return` does
         // not apply and `diverging_sub_expression` rejects the `return`.
@@ -2482,6 +2702,130 @@ fn a_3_1_document_is_rejected_for_its_version_and_not_by_the_parser() {
             "`{stem}` must be rejected as UnsupportedSpecVersion, and reported as: {error}",
         );
     }
+}
+
+/// A newer document and the 3.0 document it translates to generate the same
+/// code, byte for byte.
+///
+/// The translation claims each construct it rewrites means what its 3.0 form
+/// means. Equal output under the configuration the 3.0 fixture is tested with
+/// is the check that the claim holds, down to the field order and the
+/// documentation.
+#[test]
+fn a_newer_document_generates_what_its_3_0_form_generates() {
+    let dir = tests_dir();
+    for parity in PARITY_FIXTURES {
+        let generate = |stem: &str| {
+            let fixture = dir.join("fixtures").join(format!("{stem}.yaml"));
+            let generated = match parity.mode {
+                Mode::Models => oapi_codegen::generate_models_string(&fixture),
+                Mode::Server => oapi_codegen::generate(&fixture, &server_config()),
+                Mode::Combined => oapi_codegen::generate(&fixture, &combined_config_for(stem)),
+            };
+            return generated.unwrap_or_else(|err| panic!("generating `{stem}` failed: {err}"));
+        };
+        assert_eq!(
+            generate(parity.newer),
+            generate(parity.base),
+            "`{}` must generate what `{}` generates under {:?}",
+            parity.newer,
+            parity.base,
+            parity.mode,
+        );
+    }
+}
+
+/// Each parity pair is a newer document and a 3.0 one, so a pair cannot compare
+/// a document with itself or with another document of its own version.
+#[test]
+fn parity_pairs_compare_a_newer_document_with_a_3_0_one() {
+    let dir = tests_dir();
+    let version = |stem: &str| {
+        let text = std::fs::read_to_string(dir.join("fixtures").join(format!("{stem}.yaml")))
+            .unwrap_or_else(|err| panic!("reading `{stem}` failed: {err}"));
+        let value: serde_yaml::Value = serde_yaml::from_str(&text).expect("parse fixture");
+        return value["openapi"].as_str().expect("an `openapi:` string").to_owned();
+    };
+    for parity in PARITY_FIXTURES {
+        assert!(
+            version(parity.base).starts_with("3.0."),
+            "`{}` must be 3.0",
+            parity.base
+        );
+        assert!(
+            !version(parity.newer).starts_with("3.0."),
+            "`{}` must be newer than 3.0",
+            parity.newer
+        );
+    }
+}
+
+/// A 3.1 construct with no 3.0 form is rejected **as such**, with a pointer to
+/// where the document writes it, and not by the parser or a later pass.
+///
+/// `unsupported_features_are_rejected` asserts `is_err()` only, which is too
+/// weak: a construct the translation misses fails the typed parse with a message
+/// about a YAML shape, or generates something that is not what the document
+/// means.
+#[test]
+fn a_3_1_construct_without_a_3_0_form_is_rejected_where_it_is_written() {
+    let dir = tests_dir();
+    for (stem, at) in [
+        (
+            "oas31_unsupported_multiple_types",
+            "/components/schemas/Widget/properties/id/type",
+        ),
+        (
+            "oas31_unsupported_null_only",
+            "/components/schemas/Widget/properties/nothing/type",
+        ),
+        (
+            "oas31_unsupported_nullable_keyword",
+            "/components/schemas/Widget/properties/name/nullable",
+        ),
+        (
+            "oas31_unsupported_boolean_exclusive_bound",
+            "/components/schemas/Widget/properties/ratio/exclusiveMinimum",
+        ),
+        (
+            "oas31_unsupported_false_schema",
+            "/components/schemas/Widget/properties/never",
+        ),
+        ("oas31_unsupported_const_and_enum", "/components/schemas/Widget/const"),
+        (
+            "oas31_unsupported_prefix_items",
+            "/components/schemas/Point/prefixItems",
+        ),
+        ("oas31_unsupported_schema_dialect", "/jsonSchemaDialect"),
+        ("oas31_unsupported_mutual_tls", "/components/securitySchemes/tls/type"),
+    ] {
+        let fixture = dir.join("fixtures").join(format!("{stem}.yaml"));
+        // No `return` on this arm: `panic!` diverges, so `implicit_return` does
+        // not apply and `diverging_sub_expression` rejects the `return`.
+        let error = oapi_codegen::generate_models_string(&fixture).err().unwrap_or_else(|| {
+            panic!("`{stem}` holds a 3.1 construct with no 3.0 form and generation succeeded");
+        });
+        assert!(
+            matches!(&error, oapi_codegen::Error::UnsupportedConstruct { path, .. } if path == at),
+            "`{stem}` must be rejected as UnsupportedConstruct at `{at}`, and reported as: {error}",
+        );
+    }
+}
+
+/// A 3.1 key in a 3.0 document names the version that defines it, because the
+/// remedy is the `openapi:` value and not a different spelling.
+#[test]
+fn a_newer_key_in_an_older_document_names_its_version() {
+    let fixture = tests_dir()
+        .join("fixtures")
+        .join("unsupported_31_key_in_30_document.yaml");
+    let error = oapi_codegen::generate_models_string(&fixture)
+        .err()
+        .unwrap_or_else(|| panic!("a 3.0 document that writes `const` generated"));
+    assert!(
+        error.to_string().contains("`const` is an OpenAPI 3.1 key") && error.to_string().contains("openapi: 3.1.x"),
+        "the error must name the version that defines `const`, and reads: {error}",
+    );
 }
 
 /// A cycle of aliases is rejected **as a cycle**, and not as some other problem
@@ -2525,6 +2869,7 @@ fn fixtures_and_test_table_agree() {
         .chain(COMBINED_FIXTURES.iter().copied())
         .chain(COMBINED_UNSUPPORTED_FIXTURES.iter().copied())
         .chain(NAMING_COLLISION_FIXTURES.iter().copied())
+        .chain(PARITY_FIXTURES.iter().map(|parity| return parity.newer))
         .collect();
 
     for stem in &referenced {

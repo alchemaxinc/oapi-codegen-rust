@@ -14,6 +14,7 @@ use openapiv3::RequestBody;
 use openapiv3::Response;
 use openapiv3::Schema;
 
+use crate::dialect::Dialect;
 use crate::error::Error;
 use crate::error::Result;
 use crate::lower::direction::REQUEST_SUFFIX;
@@ -22,21 +23,12 @@ use crate::lower::direction::RESPONSE_SUFFIX;
 /// Maximum `$ref` chain length before bailing out (cycle guard).
 pub(crate) const MAX_REF_DEPTH: usize = 32;
 
-/// The OpenAPI minor versions the generator reads. Every parsed document must
-/// declare a patch release of one of them.
-///
-/// This is a list so that adding a version is one entry here. The gate and its
-/// message both read it, so neither states a version of its own.
-const SUPPORTED_SPEC_VERSIONS: [&str; 1] = ["3.0"];
-
 /// Top-level keys that carry operations the generator cannot emit. A document
 /// that declares one is rejected, because ignoring it emits no handler for any
 /// operation inside it and reads as a document that declares none.
 ///
-/// `webhooks` is a 3.1 key, so today the version gate rejects such a document
-/// first and this list only reaches a 3.0 document that declares the key anyway.
-/// Such a document is still ambiguous, and the generator does not guess. The check
-/// stands on its own once a version that defines the key is supported.
+/// `webhooks` is a 3.1 key. A 3.0 document that declares it anyway is just as
+/// ambiguous, so the check reads every document, whatever its version.
 const UNSUPPORTED_TOP_LEVEL_KEYS: [&str; 1] = ["webhooks"];
 
 /// Shared empty schema map returned when a document has no components.
@@ -105,8 +97,12 @@ impl RawDocuments {
         return self.path_of(file) == self.path_of(other);
     }
 
-    /// The document in `file`, or `None` when it cannot be read or parsed. The
-    /// resolver reports such a file with its own error when it reaches it.
+    /// The document in `file`, in its OpenAPI 3.0 form, or `None` when it
+    /// cannot be read, parsed, or translated. The resolver reports such a file
+    /// with its own error when it reaches it.
+    ///
+    /// The inspection reads every document in its 3.0 form, so the lookups it
+    /// makes into this one must read that form too.
     fn document(&self, file: &str) -> Option<Rc<serde_yaml::Value>> {
         let path = self.path_of(file);
         if let Some(known) = self.read.borrow().get(&path) {
@@ -115,6 +111,11 @@ impl RawDocuments {
         let value = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| return serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+            .and_then(|mut value| {
+                let dialect = Dialect::of(file, &value).ok()?;
+                dialect.translate(file, &mut value).ok()?;
+                return Some(value);
+            })
             .map(Rc::new);
         self.read.borrow_mut().insert(path, value.clone());
         return value;
@@ -231,15 +232,18 @@ impl Spec {
                 source,
             };
         })?;
-        // Both checks read the untyped tree, and both run before the typed parse.
-        // The version gate must, because a 3.1-only construct fails that parse
-        // with a message that names a YAML shape and not a version.
-        check_spec_version(&document, &value)?;
+        // Every step below reads the untyped tree, before the typed parse. The
+        // version gate must, because a construct of an unsupported version
+        // fails that parse with a message that names a YAML shape and not a
+        // version. The translation must too, because the parser reads 3.0
+        // only.
+        let dialect = Dialect::of(&document, &value)?;
         check_top_level_keys(&value)?;
-        let raw = RawDocuments::new(path);
-        let inspected = crate::coverage::check(&document, &value, &run, &raw)?;
-        let external_uses = settle_external_uses(inspected.external_uses, &run, &raw);
         let mut value = value;
+        dialect.translate(&document, &mut value)?;
+        let raw = RawDocuments::new(path);
+        let inspected = crate::coverage::check(&document, dialect, &value, &run, &raw)?;
+        let external_uses = settle_external_uses(inspected.external_uses, &run, &raw);
         crate::coverage::wrap_described_refs(&mut value, &inspected.described_refs);
         let inner: OpenAPI = serde_yaml::from_value(value).map_err(|source| {
             return Error::ParseSpec {
@@ -293,11 +297,13 @@ impl Spec {
             };
         })?;
         // A referenced file is a document of its own and declares its own
-        // version. A 3.1 fragment pulled into a 3.0 document is the same
-        // ambiguity as a 3.1 root, so the same gate applies, and it applies
-        // before the typed parse for the same reason.
-        check_spec_version(file, &value)?;
+        // version, so it passes the same gate and is translated from its own
+        // version. A 3.1 file may serve a 3.0 root and the reverse: both reach
+        // the lowering in their 3.0 form.
+        let dialect = Dialect::of(file, &value)?;
         check_top_level_keys(&value)?;
+        let mut value = value;
+        dialect.translate(file, &mut value)?;
         // The root document's operations reach into this document, directly
         // or through other documents, so the inspection reads the components
         // they reach as used, and nothing else. The uses were settled when the
@@ -308,8 +314,7 @@ impl Spec {
             referenced_uses,
             ..self.run.clone()
         };
-        let inspected = crate::coverage::check(file, &value, &run, &self.raw)?;
-        let mut value = value;
+        let inspected = crate::coverage::check(file, dialect, &value, &run, &self.raw)?;
         crate::coverage::wrap_described_refs(&mut value, &inspected.described_refs);
         let parsed: OpenAPI = serde_yaml::from_value(value).map_err(|source| {
             return Error::ParseRefFile {
@@ -901,48 +906,6 @@ fn external_name_of(entry: &ReferenceOr<Schema>, name: &str) -> Result<String> {
     return Ok(renamed.unwrap_or(name).to_owned());
 }
 
-/// Reject a document whose `openapi:` value is not a patch release of a minor
-/// version in [`SUPPORTED_SPEC_VERSIONS`].
-///
-/// The parser behind the generator ignores the `openapi:` value, so without this
-/// check it reads whatever subset of an unsupported document happens to match a
-/// supported dialect, and reports nothing. A document that generates in part and
-/// fails in part is worse than one that fails at once, because the part that
-/// generates looks correct.
-///
-/// The check runs on the untyped tree, before the typed parse. A construct that
-/// only a newer version defines fails that parse with a message about a YAML
-/// shape and not about a version.
-///
-/// A document that declares no `openapi:` key, or declares it as a non-string,
-/// passes here. The typed parse reports that with a message that points at a line.
-fn check_spec_version(document: &str, value: &serde_yaml::Value) -> Result<()> {
-    let Some(version) = value.get("openapi").and_then(serde_yaml::Value::as_str) else {
-        return Ok(());
-    };
-    let version = version.trim();
-    // A patch part is optional in practice, so `3.0` and `3.0.3` both pass. The
-    // dot guards against a future `3.00` reading as `3.0`.
-    let supported = SUPPORTED_SPEC_VERSIONS.iter().any(|minor| {
-        return version == *minor || version.starts_with(&format!("{minor}."));
-    });
-    if supported {
-        return Ok(());
-    }
-    let reads = SUPPORTED_SPEC_VERSIONS
-        .iter()
-        .map(|minor| {
-            return format!("{minor}.x");
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    return Err(Error::UnsupportedSpecVersion {
-        document: document.to_owned(),
-        version: version.to_owned(),
-        hint: format!("The generator reads OpenAPI {reads} only."),
-    });
-}
-
 /// Reject a document that declares a top-level key holding operations the
 /// generator cannot emit.
 ///
@@ -1290,6 +1253,64 @@ mod tests {
                 "{first}"
             );
         }
+    }
+
+    /// A referenced file is read in its own version, so a 3.1 file serves a 3.0
+    /// root and a 3.0 file serves a 3.1 root, each through its 3.0 form.
+    #[test]
+    fn a_referenced_file_is_read_in_its_own_version() {
+        for (root, shared, schema) in [
+            ("3.0.3", "3.1.0", "type: [integer, 'null']"),
+            ("3.1.0", "3.0.3", "type: integer\n        nullable: true"),
+        ] {
+            let dir = TestDir::new("mixed-versions");
+            let main = dir.write(
+                "main.yaml",
+                &format!("openapi: {root}\ninfo:\n  title: t\n  version: '1'\npaths: {{}}\n"),
+            );
+            dir.write(
+                "shared.yaml",
+                &format!(
+                    "openapi: {shared}\ninfo:\n  title: s\n  version: '1'\npaths: {{}}\ncomponents:\n  parameters:\n    Limit:\n      name: limit\n      in: query\n      schema:\n        {schema}\n"
+                ),
+            );
+
+            let spec = Spec::load(&main).expect("load main spec");
+            let param = spec
+                .resolve_parameter("shared.yaml#/components/parameters/Limit")
+                .expect("resolve cross-file parameter");
+
+            let Parameter::Query { parameter_data, .. } = param.value else {
+                panic!("expected a query parameter");
+            };
+            let openapiv3::ParameterSchemaOrContent::Schema(ReferenceOr::Item(schema)) = parameter_data.format else {
+                panic!("expected an inline schema");
+            };
+            assert!(schema.schema_data.nullable, "{root} root, {shared} file");
+            assert!(matches!(
+                schema.schema_kind,
+                openapiv3::SchemaKind::Type(openapiv3::Type::Integer(_))
+            ));
+        }
+    }
+
+    /// A referenced 3.1 file that keeps the 3.0 `nullable` is rejected when
+    /// the resolver reads it, as the same root would be.
+    #[test]
+    fn a_referenced_file_is_translated_with_its_own_checks() {
+        let dir = TestDir::new("referenced-31-rejection");
+        let main = dir.write("main.yaml", minimal_doc());
+        dir.write(
+            "shared.yaml",
+            "openapi: 3.1.0\ninfo:\n  title: s\n  version: '1'\ncomponents:\n  parameters:\n    Limit:\n      name: limit\n      in: query\n      schema:\n        type: integer\n        nullable: true\n",
+        );
+
+        let spec = Spec::load(&main).expect("load main spec");
+        let result = spec.resolve_parameter("shared.yaml#/components/parameters/Limit");
+        assert!(
+            matches!(&result, Err(Error::UnsupportedConstruct { document, .. }) if document == "shared.yaml"),
+            "{result:?}"
+        );
     }
 
     #[test]

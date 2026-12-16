@@ -256,7 +256,9 @@ pub fn report_install_failed(dep: &Dependency, detail: &str) {
 fn hints_for(err: &Error) -> Vec<String> {
     match err {
         Error::InvalidSpec { .. } => {
-            return vec!["Use the OpenAPI 3.0 spelling and location for this key.".to_owned()];
+            return vec![
+                "Use the spelling and location that the document's OpenAPI version gives this key.".to_owned(),
+            ];
         }
         Error::ReadSpec { path, source } => {
             return io_read_hints("spec file", path, source.kind());
@@ -436,6 +438,7 @@ fn hints_for(err: &Error) -> Vec<String> {
         }
         Error::UnsupportedSpecVersion { hint, .. }
         | Error::UnsupportedSpecKey { hint, .. }
+        | Error::UnsupportedConstruct { hint, .. }
         | Error::UnsupportedContentType { hint, .. }
         | Error::TypeNameCollision { hint, .. }
         | Error::DuplicateTypeName { hint, .. }

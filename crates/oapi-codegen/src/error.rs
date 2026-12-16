@@ -119,10 +119,11 @@ pub enum Error {
 
     /// The document declares an OpenAPI version the generator does not read.
     ///
-    /// Only `3.0.x` is supported. A newer document is rejected and not read as a
-    /// 3.0 document, because the dialects overlap: one whose every construct
-    /// happens to parse as 3.0 would generate quietly, and one newer construct in
-    /// the same file would fail with a `serde` message that names no version.
+    /// Only the versions in the README's support table are read. Any other
+    /// document is rejected and not read as a supported one, because the
+    /// versions overlap: one whose every construct happens to parse would
+    /// generate quietly, and one newer construct in the same file would fail
+    /// with a `serde` message that names no version.
     UnsupportedSpecVersion {
         /// The document that declares it, as a path or as the `$ref` that
         /// reached it. Every parsed document is checked, so the message must
@@ -145,6 +146,26 @@ pub enum Error {
         /// Why the generator cannot generate from it.
         reason: String,
         /// What to do instead.
+        hint: String,
+    },
+
+    /// A construct of the document's OpenAPI version that the generator cannot
+    /// read.
+    ///
+    /// The generator reads each version through its OpenAPI 3.0 form. A newer
+    /// construct with no such form, such as a schema of two types, is rejected
+    /// here rather than read as something close to it. So is a keyword the
+    /// newer version removed, which its validators read differently than a
+    /// 3.0 document means it.
+    UnsupportedConstruct {
+        /// The document that holds the construct.
+        document: String,
+        /// The JSON pointer to the construct, as the document writes it.
+        path: String,
+        /// Why the generator cannot read it.
+        reason: String,
+        /// What to write instead. Rendered by the console as a hint, and not by
+        /// `Display`.
         hint: String,
     },
 
@@ -473,6 +494,11 @@ impl std::fmt::Display for Error {
             Error::UnsupportedSpecKey { key, reason, .. } => {
                 return write!(f, "the document declares `{key}:`, which {reason}");
             }
+            Error::UnsupportedConstruct {
+                document, path, reason, ..
+            } => {
+                return write!(f, "{document}#{path}: {reason}");
+            }
             Error::UnresolvedRef(reference) => {
                 return write!(f, "unresolved reference `{reference}`");
             }
@@ -614,6 +640,7 @@ impl std::error::Error for Error {
             | Error::OutsideOutput { .. }
             | Error::UnsupportedSpecVersion { .. }
             | Error::UnsupportedSpecKey { .. }
+            | Error::UnsupportedConstruct { .. }
             | Error::UnsupportedContentType { .. }
             | Error::UnsupportedDefault { .. }
             | Error::UnresolvedRef(_)

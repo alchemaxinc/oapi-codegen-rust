@@ -1,0 +1,106 @@
+openapi: "3.1.0"
+info:
+  title: Inline nullable bodies
+  version: "1.0.0"
+# The 3.1 spelling of `combined_inline_nullable.yaml`: a nullable inline body
+# is a `type` list or an `anyOf` with a `null` member. The parity test asserts
+# that both documents generate the same server and client.
+components:
+  schemas:
+    Nullable: { type: string }
+    NullableText: { type: [string, "null"] }
+    TextAlias:
+      $ref: "#/components/schemas/NullableText"
+    WrappedText:
+      allOf:
+        - $ref: "#/components/schemas/TextAlias"
+paths:
+  /array:
+    post:
+      operationId: array
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: [array, "null"]
+                  items:
+                    anyOf:
+                      - { type: [string, "null"] }
+                      - type: "null"
+                - type: "null"
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: [array, "null"]
+                    items: { type: [string, "null"] }
+                  - type: "null"
+  /scalar:
+    post:
+      operationId: scalar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - anyOf:
+                    - { type: [integer, "null"] }
+                    - type: "null"
+                - type: "null"
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { type: [integer, "null"] }
+                  - type: "null"
+  /map:
+    post:
+      operationId: map
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: [object, "null"]
+                  additionalProperties: { type: [boolean, "null"] }
+                - type: "null"
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: "null"
+                  - type: [object, "null"]
+                    additionalProperties: { type: [boolean, "null"] }
+  /alias:
+    post:
+      operationId: alias
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: "#/components/schemas/WrappedText"
+                - type: "null"
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/NullableText"
+                  - type: "null"
