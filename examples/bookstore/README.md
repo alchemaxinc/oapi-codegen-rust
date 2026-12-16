@@ -3,6 +3,9 @@
 Regenerate this example from the multi-file OpenAPI spec.
 Run each command from this directory.
 
+The spec is written in OpenAPI 3.1, the newest version the generator reads. It
+generates the same code as its 3.0 spelling would.
+
 ```console
 $ oapi-codegen --config-file oapi-codegen-common.yaml schemas/common.yaml
 ✓ wrote generated/apimodel/common.rs

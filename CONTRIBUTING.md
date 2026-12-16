@@ -59,6 +59,9 @@ version needs:
    fixtures that rewrite existing 3.0 fixtures in the new version.
 4. The version in `.github/openapi-versions.json` and in the README support
    table.
+5. The bookstore example in `examples/bookstore` rewritten in the new version,
+   which the example always shows. Its generated code must not change, and
+   `make verify-example` checks that.
 
 ## Commits and branches
 
