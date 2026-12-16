@@ -294,15 +294,18 @@ becomes that counterpart:
 The union rules follow what 3.1 admits. A union admits `null` only when the keywords
 beside it let `null` through: a `type` without `null`, an `enum` without `null`, or
 an `allOf` member that is not nullable keeps it out, and so does a `oneOf` in which
-two members admit `null`. A `$ref` reads as a schema that keeps `null` out, since
-the translation does not follow it. The one member left of a nullable union takes
-the union's place when the schema says nothing else that constrains the value. It
-joins an `allOf` beside the union, and is otherwise the one member of an `allOf`.
-A `contentMediaType` of JSON says the value is JSON in any form, so such a schema
-stays untyped. A `contentSchema` describes the content once decoded, and changes
-nothing. An integer past a bound that is
-not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as an
-inclusive bound.
+two members admit `null`. A union that keeps `null` out keeps it out of each member
+too, and a `oneOf` whose member admits `null` in a way the translation cannot take
+back, such as an untyped member, is an error. A `$ref` to one of the document's own
+components admits `null` when that component does. A `$ref` to another document
+reads as a schema that keeps `null` out, since the translation reads one document.
+The one member left of a nullable union takes the union's place when the schema
+says nothing else that constrains the value. It joins an `allOf` beside the union,
+and is otherwise the one member of an `allOf`. A `contentMediaType` of JSON says
+the value is JSON in any form, so such a schema stays untyped. A `contentSchema`
+describes the content once decoded, and changes nothing. An integer past a bound
+that is not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as
+an inclusive bound.
 
 A 3.1 document therefore generates the code its 3.0 spelling generates, byte for
 byte. Parity fixtures pin this: each rewrites a 3.0 fixture in 3.1, and a test
@@ -313,7 +316,9 @@ remedy, and the generator does not read it as something close. A schema of two
 types, a schema that admits only `null`, a `false` schema, and a `mutualTLS`
 security scheme are such errors. So is a JSON Schema keyword that changes the
 shape of a value, such as `prefixItems`, `patternProperties`, or `if`. A custom
-`x-rust-type` reads the whole value, so these constructs are allowed below one.
+`x-rust-type` reads the whole value, so these constructs are allowed below one. So
+are they below a keyword the generator does not read, such as `contains` or
+`contentSchema`, since no Rust type is generated there.
 
 Every error and warning of the translation and of the inspection names the node
 where the document writes it. The translation rewrites a node after the nodes

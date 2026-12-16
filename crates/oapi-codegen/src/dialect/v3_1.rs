@@ -42,6 +42,7 @@ use crate::catalogue::Context;
 use crate::catalogue::Handling;
 use crate::catalogue::Slot;
 use crate::catalogue::Step;
+use crate::catalogue::Traversal;
 use crate::diagnostic::pointer;
 use crate::dialect::Dialect;
 use crate::dialect::Moves;
@@ -105,6 +106,7 @@ pub(crate) fn translate(document: &str, value: &mut Value) -> Result<Moves> {
         replaced: Vec::new(),
         moves: Moves::new(),
         null_members: HashSet::new(),
+        nullable_refs: nullable_components(value),
     };
     catalogue::walk_mut(value, Dialect::V3_1, &mut |step, slot, node| match step {
         Step::Enter => translation.enter(slot, node),
@@ -119,15 +121,20 @@ pub(crate) fn translate(document: &str, value: &mut Value) -> Result<Moves> {
 struct Translation<'a> {
     document: &'a str,
     problems: Diagnostics,
-    /// The paths of the schemas that carry `x-rust-type`. The custom type
-    /// reads everything at and below such a schema, so a construct there with
-    /// no 3.0 form generates nothing and is dropped rather than rejected.
+    /// The paths of the schemas that generate no Rust type of their own: a
+    /// schema that carries `x-rust-type`, which reads everything at and below
+    /// it, and a schema under a keyword the generator does not read, such as
+    /// `contains` or `contentSchema`. A construct there with no 3.0 form
+    /// generates nothing, so it is dropped rather than rejected.
     replaced: Vec<String>,
     /// Where the reshapes so far moved the nodes the document wrote.
     moves: Moves,
     /// The paths of the `null` members of each `oneOf` and `anyOf`. The
     /// union reads them, so they are left as written until it drops them.
     null_members: HashSet<String>,
+    /// The `$ref`s, as the document writes them, of its own component
+    /// schemas that admit `null`.
+    nullable_refs: HashSet<String>,
 }
 
 impl Translation<'_> {
@@ -151,6 +158,14 @@ impl Translation<'_> {
         };
         if mapping.contains_key("x-rust-type") {
             self.replaced.push(slot.path.to_owned());
+        }
+        for key in mapping.keys().filter_map(Value::as_str) {
+            let unread = catalogue::field(slot.context, Dialect::V3_1, key).is_some_and(|field| {
+                return !matches!(field.traversal, Traversal::Literal) && !matches!(field.handling, Handling::Read);
+            });
+            if unread {
+                self.replaced.push(pointer(slot.path, key));
+            }
         }
         // `not: false` admits every value, so it constrains nothing.
         if mapping.get("not") == Some(&Value::Bool(false)) {
@@ -409,16 +424,21 @@ impl Translation<'_> {
                     nulls = nulls.saturating_add(1);
                     continue;
                 }
-                if member_admits_null(&member) {
+                if member_admits_null(&member, &self.nullable_refs) {
                     nulls = nulls.saturating_add(1);
                 }
                 kept.push(index);
                 members.push(member);
             }
             let union = pointer(path, key);
-            let admits_null = (key == "anyOf" || nulls == 1) && null_passes(mapping);
+            let passes = null_passes(mapping, &self.nullable_refs);
+            let admits_null = (key == "anyOf" || nulls == 1) && passes;
             if admits_null {
                 mapping.insert(Value::from("nullable"), Value::Bool(true));
+            } else if self.keeps_null_out(key, &union, passes, mapping) {
+                continue;
+            } else {
+                // `null` stays out, and every member keeps it out.
             }
             match kept.as_slice() {
                 [] if replaced => {
@@ -446,6 +466,31 @@ impl Translation<'_> {
                 }
             }
         }
+    }
+
+    /// Keep `null` out of every member of the union `key`, as the schema
+    /// around it does. Report whether the union has no 3.0 form, because a
+    /// member admits `null` in a way the translation cannot take back and
+    /// nothing beside the union keeps `null` out.
+    fn keeps_null_out(&mut self, key: &str, union: &str, passes: bool, mapping: &mut Mapping) -> bool {
+        let Some(Value::Sequence(members)) = mapping.get_mut(key) else {
+            return false;
+        };
+        members.iter_mut().for_each(exclude_null_from);
+        let unexcluded = members
+            .iter()
+            .any(|member| return member_admits_null(member, &self.nullable_refs));
+        if passes && unexcluded {
+            self.reject(
+                union,
+                format!(
+                    "a `{key}` in which more than one member admits `null` admits every value of those members but `null`, which has no 3.0 form"
+                ),
+                "Drop the `null` member, or keep `null` out of the other members.",
+            );
+            return true;
+        }
+        return false;
     }
 
     /// Add the one member left of a union, written at `written`, to the
@@ -601,41 +646,102 @@ impl Translation<'_> {
 
 /// Whether the keywords beside a union let `null` through: the schema's
 /// `type`, if it writes one, is nullable, its `enum`, if it writes one, holds
-/// `null`, and each member of its `allOf` is nullable.
-///
-/// A `$ref` member of the `allOf`, such as a `$ref` written beside the union,
-/// reads as a schema that keeps `null` out. The translation does not follow a
-/// `$ref`, and the schema it names is nearly always an object.
-fn null_passes(mapping: &Mapping) -> bool {
+/// `null`, and each member of its `allOf` admits `null`.
+fn null_passes(mapping: &Mapping, nullable_refs: &HashSet<String>) -> bool {
     let typed = mapping.contains_key("type") && mapping.get("nullable") != Some(&Value::Bool(true));
     let all_of = mapping.get("allOf").and_then(Value::as_sequence).is_none_or(|members| {
-        return members
-            .iter()
-            .all(|member| return member.get("nullable") == Some(&Value::Bool(true)));
+        return members.iter().all(|member| {
+            return member.get("nullable") == Some(&Value::Bool(true))
+                || reference(member).is_some_and(|target| return nullable_refs.contains(target));
+        });
     });
     return !typed && all_of && enum_admits_null(mapping);
 }
 
-/// Whether a translated member of a union admits `null`: it is nullable, its
-/// `enum` holds `null`, or it says nothing that keeps `null` out, as a
-/// member that only constrains strings, numbers, objects, or arrays does.
+/// Whether a translated member of a union admits `null`: it is nullable, it
+/// names one of the document's own components that admits `null`, its
+/// `enum` holds `null` and no `type` keeps `null` out, or it says nothing
+/// that keeps `null` out, as a member that only constrains strings, numbers,
+/// objects, or arrays does.
 ///
-/// A member that applies another schema, through a `$ref` or a composition,
-/// reads as one that keeps `null` out. The translation does not follow a
-/// `$ref`, and the schema it names is nearly always an object.
-fn member_admits_null(member: &Value) -> bool {
+/// A `$ref` to another document reads as a schema that keeps `null` out.
+/// The translation reads only the document it translates, and the schema a
+/// `$ref` names is nearly always an object.
+fn member_admits_null(member: &Value, nullable_refs: &HashSet<String>) -> bool {
     let Some(mapping) = member.as_mapping() else {
         return false;
     };
     if mapping.get("nullable") == Some(&Value::Bool(true)) {
         return true;
     }
+    if let Some(target) = reference(member) {
+        return nullable_refs.contains(target);
+    }
+    if mapping.contains_key("type") {
+        return false;
+    }
     if mapping.contains_key("enum") {
         return enum_admits_null(mapping);
     }
-    return !["type", "$ref", "allOf", "oneOf", "anyOf", "not", "const"]
+    return !["allOf", "oneOf", "anyOf", "not", "const"]
         .iter()
         .any(|key| return mapping.contains_key(*key));
+}
+
+/// Keep `null` out of a translated member of a union: drop its `nullable`,
+/// and `null` from its `enum`.
+fn exclude_null_from(member: &mut Value) {
+    let Some(mapping) = member.as_mapping_mut() else {
+        return;
+    };
+    mapping.remove("nullable");
+    if let Some(Value::Sequence(values)) = mapping.get_mut("enum") {
+        values.retain(|value| return !value.is_null());
+    }
+}
+
+/// The `$ref` a schema writes, if it writes one.
+fn reference(schema: &Value) -> Option<&str> {
+    return schema.get("$ref").and_then(Value::as_str);
+}
+
+/// The `$ref`s that name the document's own component schemas that admit
+/// `null` as 3.1 writes it: a list of types with `null`, a `const: null`, or
+/// a union with a `null` member.
+fn nullable_components(document: &Value) -> HashSet<String> {
+    let Some(schemas) = document
+        .get("components")
+        .and_then(|components| return components.get("schemas"))
+        .and_then(Value::as_mapping)
+    else {
+        return HashSet::new();
+    };
+    return schemas
+        .iter()
+        .filter(|(_, schema)| return admits_null_as_written(schema))
+        .filter_map(|(name, _)| return name.as_str())
+        .map(|name| return format!("#{}", pointer("/components/schemas", name)))
+        .collect();
+}
+
+/// Whether a 3.1 schema, as the document writes it, admits `null` by what it
+/// says at its top.
+fn admits_null_as_written(schema: &Value) -> bool {
+    let typed = schema.get("type").is_some_and(|declared| {
+        return match declared {
+            Value::String(name) => name == NULL,
+            Value::Sequence(names) => names.iter().any(|name| return name.as_str() == Some(NULL)),
+            _ => false,
+        };
+    });
+    let constant = schema.get("const").is_some_and(Value::is_null);
+    let union = ["oneOf", "anyOf"].iter().any(|key| {
+        return schema
+            .get(*key)
+            .and_then(Value::as_sequence)
+            .is_some_and(|members| return members.iter().any(is_null_member));
+    });
+    return typed || constant || union;
 }
 
 /// Whether the schema's `enum`, if it writes one, holds `null`.
@@ -1073,10 +1179,29 @@ mod tests {
                 "{anyOf: [{type: [string, 'null'], enum: [s, m]}, {type: 'null'}]}",
                 "{type: string, enum: [s, m], nullable: true}",
             ),
-            // A `oneOf` member that admits `null` without saying `nullable`
-            // still matches it a second time.
-            ("{oneOf: [{minLength: 1}, {type: 'null'}]}", "{minLength: 1}"),
-            ("{oneOf: [{enum: [a, null]}, {type: 'null'}]}", "{enum: [a, null]}"),
+            // A `oneOf` member whose `enum` holds `null` matches it a second
+            // time, so the union keeps `null` out of it.
+            // A `type` keeps `null` out of a member whose `enum` holds it.
+            (
+                "{oneOf: [{type: string, enum: [a, null]}, {type: 'null'}]}",
+                "{type: string, enum: [a, null], nullable: true}",
+            ),
+            // A union that keeps `null` out keeps it out of its members too.
+            (
+                "{oneOf: [{type: [integer, 'null']}, {type: string}, {type: 'null'}]}",
+                "{oneOf: [{type: integer}, {type: string}]}",
+            ),
+            // A keyword the generator does not read generates no type, so a
+            // construct below it with no Rust type is no error.
+            (
+                "{type: array, items: {type: [string, 'null']}, contains: {type: 'null'}}",
+                "{type: array, items: {type: string, nullable: true}, contains: {}}",
+            ),
+            (
+                "{contentMediaType: application/json, contentSchema: false}",
+                "{contentMediaType: application/json, contentSchema: {}}",
+            ),
+            ("{oneOf: [{enum: [a, null]}, {type: 'null'}]}", "{enum: [a]}"),
             // A key both write that does more than document keeps the member
             // apart.
             (
@@ -1120,6 +1245,14 @@ mod tests {
                 "/components/schemas/S/properties/a/type",
             ),
             ("{const: null}", "/components/schemas/S/const"),
+            // `null` matches both members, so the union admits every value but
+            // `null`, which 3.0 cannot write.
+            ("{oneOf: [true, {type: 'null'}]}", "/components/schemas/S/oneOf"),
+            ("{oneOf: [{}, {type: 'null'}]}", "/components/schemas/S/oneOf"),
+            (
+                "{oneOf: [{minLength: 1}, {type: 'null'}]}",
+                "/components/schemas/S/oneOf",
+            ),
             // A node is reported where the document writes it, before the
             // union or the `$ref` around it is reshaped.
             (
@@ -1136,6 +1269,40 @@ mod tests {
                 other => panic!("`{written}` must be rejected, got {other:?}"),
             }
         }
+    }
+
+    /// A `$ref` to one of the document's own components that admits `null`
+    /// admits `null` as a member of a union.
+    #[test]
+    fn a_reference_to_a_nullable_component_admits_null() {
+        let document = |s: &str| {
+            return format!(
+                "openapi: 3.1.0\ncomponents:\n  schemas:\n    Text: {{type: [string, 'null']}}\n    Name: {{type: string}}\n    S: {s}\n"
+            );
+        };
+        let rejected = translated(&document(
+            "{oneOf: [{$ref: '#/components/schemas/Text'}, {type: 'null'}]}",
+        ));
+        assert!(
+            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
+            "{rejected:?}"
+        );
+        let value = translated(&document(
+            "{oneOf: [{$ref: '#/components/schemas/Name'}, {type: 'null'}]}",
+        ))
+        .expect("translate");
+        assert_eq!(
+            value["components"]["schemas"]["S"],
+            yaml("{nullable: true, allOf: [{$ref: '#/components/schemas/Name'}]}")
+        );
+        let value = translated(&document(
+            "{anyOf: [{$ref: '#/components/schemas/Text'}, {type: 'null'}]}",
+        ))
+        .expect("translate");
+        assert_eq!(
+            value["components"]["schemas"]["S"],
+            yaml("{nullable: true, allOf: [{$ref: '#/components/schemas/Text'}]}")
+        );
     }
 
     /// Each reshape records where it moved a node, so a pointer into the
