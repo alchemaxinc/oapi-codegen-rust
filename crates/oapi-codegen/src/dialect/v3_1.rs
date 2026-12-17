@@ -569,7 +569,9 @@ impl Translation<'_> {
             return;
         };
         let now = pointer(&pointer(path, "allOf"), &all_of.len().to_string());
+        let marks = access_marks(&member);
         all_of.push(member);
+        mapping.extend(marks);
         self.moves.record(vec![(now, written.to_owned())]);
     }
 
@@ -627,6 +629,7 @@ impl Translation<'_> {
             self.moves.record(vec![(all_of, pointer(written, "allOf"))]);
             return;
         }
+        mapping.extend(access_marks(&member));
         mapping.insert(Value::from("allOf"), Value::Sequence(vec![member]));
         self.moves.record(vec![(pointer(&all_of, "0"), written.to_owned())]);
     }
@@ -856,6 +859,19 @@ impl Nulls<'_> {
         self.cut = self.cut || outer;
         return admits;
     }
+}
+
+/// The `readOnly: true` and `writeOnly: true` a member of a union writes.
+/// The member that takes the union's place in an `allOf` gives them to the
+/// schema that holds the `allOf` as well, since a field reads its access
+/// from its own schema and not from an inline member; the schema's own
+/// `false` gives way, as the mark holds wherever the value is read.
+fn access_marks(member: &Value) -> Vec<(Value, Value)> {
+    return ["readOnly", "writeOnly"]
+        .into_iter()
+        .filter(|mark| return member.get(*mark) == Some(&Value::Bool(true)))
+        .map(|mark| return (Value::from(mark), Value::Bool(true)))
+        .collect();
 }
 
 /// Whether a `type`, as 3.0 or 3.1 writes it, names `null`.
@@ -1395,6 +1411,17 @@ mod tests {
                 "{oneOf: [{type: [string, 'null'], enum: [null, a, b], x-enum-varnames: [Null, A, B]}, {type: 'null'}]}",
                 "{type: string, enum: [a, b], x-enum-varnames: [A, B]}",
             ),
+            // A key both write that does more than document keeps the member
+            // apart, in an `allOf`, and the member gives its access marks to
+            // the schema.
+            (
+                "{writeOnly: false, anyOf: [{type: string, writeOnly: true}, {type: 'null'}]}",
+                "{writeOnly: true, nullable: true, allOf: [{type: string, writeOnly: true}]}",
+            ),
+            (
+                "{maxLength: 5, allOf: [{minLength: 1}], oneOf: [{type: string, readOnly: true}, {type: 'null'}]}",
+                "{maxLength: 5, readOnly: true, nullable: true, allOf: [{minLength: 1}, {type: string, readOnly: true}]}",
+            ),
             // Keywords that shape an object beside a `$ref` extend it.
             (
                 "{$ref: '#/components/schemas/T', description: d, type: object, properties: {id: {type: string}}, required: [id]}",
@@ -1415,12 +1442,6 @@ mod tests {
                 "{contentMediaType: application/json, contentSchema: {}}",
             ),
             ("{oneOf: [{enum: [a, null]}, {type: 'null'}]}", "{enum: [a]}"),
-            // A key both write that does more than document keeps the member
-            // apart.
-            (
-                "{writeOnly: false, anyOf: [{type: string, writeOnly: true}, {type: 'null'}]}",
-                "{writeOnly: false, nullable: true, allOf: [{type: string, writeOnly: true}]}",
-            ),
             (
                 "{type: integer, exclusiveMinimum: 9007199254740992.0}",
                 "{type: integer, exclusiveMinimum: true, minimum: 9007199254740992.0}",

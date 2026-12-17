@@ -308,7 +308,9 @@ in a way the translation cannot take back, such as an untyped member, is an
 error.
 The one member left of a nullable union takes the union's place when the schema
 says nothing else that constrains the value. It joins an `allOf` beside the union,
-and is otherwise the one member of an `allOf`. A `contentMediaType` of JSON says
+and is otherwise the one member of an `allOf`. A member in an `allOf` gives its
+`readOnly: true` or `writeOnly: true` to the schema too, since a field reads its
+access from its own schema. A `contentMediaType` of JSON says
 the value is JSON in any form, so such a schema stays untyped. A `contentSchema`
 describes the content once decoded, and changes nothing. An integer past a bound
 that is not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as
