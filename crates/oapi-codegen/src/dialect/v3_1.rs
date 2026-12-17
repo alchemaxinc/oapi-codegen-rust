@@ -130,6 +130,7 @@ pub(crate) fn translate(document: &str, value: &mut Value, documents: &dyn Docum
             documents,
             known: HashMap::new(),
             resolving: HashSet::new(),
+            cut: false,
         },
     };
     catalogue::walk_mut(value, Dialect::V3_1, &mut |step, slot, node| match step {
@@ -768,6 +769,10 @@ struct Nulls<'a> {
     known: HashMap<String, bool>,
     /// The `$ref`s being resolved, so a schema that names itself ends.
     resolving: HashSet<String>,
+    /// Whether the resolution in progress met a `$ref` it did not follow, a
+    /// cycle or a chain too long. What it found then depends on the path that
+    /// reached it, so it is not kept in `known`.
+    cut: bool,
 }
 
 impl Nulls<'_> {
@@ -831,8 +836,10 @@ impl Nulls<'_> {
         // A chain of `$ref`s longer than the loader follows ends here too;
         // the loader reports it.
         if self.resolving.len() >= crate::loader::MAX_REF_DEPTH || !self.resolving.insert(key.clone()) {
+            self.cut = true;
             return false;
         }
+        let outer = std::mem::take(&mut self.cut);
         let document = if file.is_empty() {
             Some(Rc::clone(&self.written))
         } else {
@@ -843,7 +850,10 @@ impl Nulls<'_> {
             .and_then(|document| return resolve(document, fragment))
             .is_some_and(|schema| return self.admits(file, schema));
         self.resolving.remove(&key);
-        self.known.insert(key, admits);
+        if !self.cut {
+            self.known.insert(key, admits);
+        }
+        self.cut = self.cut || outer;
         return admits;
     }
 }
@@ -1584,6 +1594,31 @@ mod tests {
         document.push_str("    S: {oneOf: [{$ref: '#/components/schemas/A0'}, {type: 'null'}]}\n");
         let value = translated(&document).expect("translate");
         assert_eq!(value["components"]["schemas"]["S"]["nullable"], Value::Bool(true));
+    }
+
+    /// A `$ref` read as cut short by the chain that reached it is read again
+    /// from where a later union names it.
+    #[test]
+    fn a_reference_cut_short_is_not_remembered() {
+        let length = crate::loader::MAX_REF_DEPTH.saturating_add(4);
+        let mut document = String::from("openapi: 3.1.0\ncomponents:\n  schemas:\n");
+        for link in 0..length {
+            document.push_str(&format!(
+                "    A{link}: {{anyOf: [{{$ref: '#/components/schemas/A{}'}}, {{type: integer}}]}}\n",
+                link.saturating_add(1)
+            ));
+        }
+        document.push_str(&format!("    A{length}: {{type: [string, 'null']}}\n"));
+        document.push_str("    S: {oneOf: [{$ref: '#/components/schemas/A0'}, {type: 'null'}]}\n");
+        let deep = crate::loader::MAX_REF_DEPTH.saturating_sub(1);
+        document.push_str(&format!(
+            "    T: {{oneOf: [{{$ref: '#/components/schemas/A{deep}'}}, {{type: 'null'}}]}}\n"
+        ));
+        let rejected = translated(&document);
+        assert!(
+            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/T/oneOf"),
+            "{rejected:?}"
+        );
     }
 
     /// The keys beside a `$ref` to a parameter, a body, or a response are
