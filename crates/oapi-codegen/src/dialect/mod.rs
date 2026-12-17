@@ -21,6 +21,7 @@
 mod v3_1;
 
 use std::fmt;
+use std::rc::Rc;
 
 use serde_yaml::Value;
 
@@ -104,12 +105,22 @@ impl Dialect {
     /// document and the pointer to each. The pointers name the document as it
     /// is written: a translation reports a node before it reshapes the node
     /// around it, and the inspection after it reports through the [`Moves`].
-    pub(crate) fn translate(self, document: &str, value: &mut Value) -> Result<Moves> {
+    ///
+    /// A translation reads the documents a `$ref` names through `documents`,
+    /// as they are written, to learn what the schemas there admit.
+    pub(crate) fn translate(self, document: &str, value: &mut Value, documents: &dyn Documents) -> Result<Moves> {
         return match self {
             Dialect::V3_0 => Ok(Moves::new()),
-            Dialect::V3_1 => v3_1::translate(document, value),
+            Dialect::V3_1 => v3_1::translate(document, value, documents),
         };
     }
+}
+
+/// The documents a `$ref` names, as they are written.
+pub(crate) trait Documents {
+    /// The document in `file`, named as a `$ref` names it, or `None` when it
+    /// cannot be read or parsed.
+    fn written(&self, file: &str) -> Option<Rc<Value>>;
 }
 
 /// Where a translation moved the nodes a document wrote.

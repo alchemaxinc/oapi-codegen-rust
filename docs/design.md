@@ -285,20 +285,25 @@ becomes that counterpart:
 | `const: v`                                        | `enum: [v]`, typed by the value        |
 | `exclusiveMinimum: n`                             | `minimum: n`, `exclusiveMinimum: true` |
 | `$ref` beside other keywords                      | `allOf: [{$ref}]` beside the keywords  |
+| `$ref` beside `properties` or `required`          | `allOf: [{$ref}, {type: object, …}]`   |
 | a `true` schema                                   | `{}`                                   |
 | `contentEncoding: base64`                         | `format: byte`                         |
 | a non-JSON `contentMediaType` with no `type`      | `type: string`, `format: binary`       |
 | a `text/` `contentMediaType` with no `type`       | `type: string`                         |
 | no `paths`, an operation with no `responses`      | `paths: {}`, `responses: {}`           |
 
-The union rules follow what 3.1 admits. A union admits `null` only when the keywords
-beside it let `null` through: a `type` without `null`, an `enum` without `null`, or
-an `allOf` member that is not nullable keeps it out, and so does a `oneOf` in which
-two members admit `null`. A union that keeps `null` out keeps it out of each member
-too, and a `oneOf` whose member admits `null` in a way the translation cannot take
-back, such as an untyped member, is an error. A `$ref` to one of the document's own
-components admits `null` when that component does. A `$ref` to another document
-reads as a schema that keeps `null` out, since the translation reads one document.
+The union rules follow what 3.1 admits. A schema admits `null` when each keyword
+it writes does, as JSON Schema validates `null`: a `type`, `const`, or `enum`
+that holds `null`, the schema a `$ref` names, each member of an `allOf`, a member
+of an `anyOf`, exactly one member of a `oneOf`, and a `not` that keeps `null` out.
+A `$ref` is followed into the document it names, as written, and a `$ref` that
+names itself reads as one that keeps `null` out. A union admits `null` only when
+the keywords beside it let `null` through, and a `oneOf` in which two members
+admit `null` keeps it out. A union that keeps `null` out drops it from each
+member's `nullable` and `enum`, and from the names `x-enum-varnames` and
+`x-enumNames` give it. A member that then admits nothing, or that admits `null`
+in a way the translation cannot take back, such as an untyped member, is an
+error.
 The one member left of a nullable union takes the union's place when the schema
 says nothing else that constrains the value. It joins an `allOf` beside the union,
 and is otherwise the one member of an `allOf`. A `contentMediaType` of JSON says
@@ -318,7 +323,8 @@ security scheme are such errors. So is a JSON Schema keyword that changes the
 shape of a value, such as `prefixItems`, `patternProperties`, or `if`. A custom
 `x-rust-type` reads the whole value, so these constructs are allowed below one. So
 are they below a keyword the generator does not read, such as `contains` or
-`contentSchema`, since no Rust type is generated there.
+`contentSchema`, since no Rust type is generated there. The inspection reads
+them the same way, and the keyword itself still warns.
 
 Every error and warning of the translation and of the inspection names the node
 where the document writes it. The translation rewrites a node after the nodes
@@ -335,6 +341,10 @@ A JSON Schema keyword that only validates, such as `contains` or
 `unevaluatedProperties`, leaves the Rust type faithful and produces a warning
 that the generated code does not enforce it. Annotations such as `examples` and
 `$comment` are omitted, as 3.0 annotations are.
+
+A 3.1 document may declare `jsonSchemaDialect` or `$schema` as the OpenAPI base
+dialect, under `base` or the date of one of its releases, or as JSON Schema
+2020-12. Any other identifier is an error.
 
 In 3.1 a `$ref` applies beside the keywords around it, so the 3.0 warning about
 ignored siblings does not apply to a 3.1 schema. A keyword beside the `$ref` of a

@@ -15,6 +15,7 @@ use openapiv3::Response;
 use openapiv3::Schema;
 
 use crate::dialect::Dialect;
+use crate::dialect::Documents;
 use crate::error::Error;
 use crate::error::Result;
 use crate::lower::direction::REQUEST_SUFFIX;
@@ -75,6 +76,7 @@ pub struct Spec {
 struct RawDocuments {
     base: PathBuf,
     read: RefCell<HashMap<PathBuf, Option<Rc<serde_yaml::Value>>>>,
+    written: RefCell<HashMap<PathBuf, Option<Rc<serde_yaml::Value>>>>,
 }
 
 impl RawDocuments {
@@ -83,6 +85,7 @@ impl RawDocuments {
         return Self {
             base,
             read: RefCell::new(HashMap::new()),
+            written: RefCell::new(HashMap::new()),
         };
     }
 
@@ -108,12 +111,12 @@ impl RawDocuments {
         if let Some(known) = self.read.borrow().get(&path) {
             return known.clone();
         }
-        let value = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| return serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
-            .and_then(|mut value| {
+        let value = self
+            .written(file)
+            .and_then(|written| {
+                let mut value = (*written).clone();
                 let dialect = Dialect::of(file, &value).ok()?;
-                dialect.translate(file, &mut value).ok()?;
+                dialect.translate(file, &mut value, self).ok()?;
                 return Some(value);
             })
             .map(Rc::new);
@@ -128,6 +131,21 @@ impl RawDocuments {
             .filter(|(from, _)| return self.same_document(from, file))
             .map(|(_, path)| return path.clone())
             .collect();
+    }
+}
+
+impl Documents for RawDocuments {
+    fn written(&self, file: &str) -> Option<Rc<serde_yaml::Value>> {
+        let path = self.path_of(file);
+        if let Some(known) = self.written.borrow().get(&path) {
+            return known.clone();
+        }
+        let value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| return serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+            .map(Rc::new);
+        self.written.borrow_mut().insert(path, value.clone());
+        return value;
     }
 }
 
@@ -240,8 +258,8 @@ impl Spec {
         let dialect = Dialect::of(&document, &value)?;
         check_top_level_keys(&value)?;
         let mut value = value;
-        let moves = dialect.translate(&document, &mut value)?;
         let raw = RawDocuments::new(path);
+        let moves = dialect.translate(&document, &mut value, &raw)?;
         let inspected = crate::coverage::check(&document, dialect, &moves, &value, &run, &raw)?;
         let external_uses = settle_external_uses(inspected.external_uses, &run, &raw);
         crate::coverage::wrap_described_refs(&mut value, &inspected.described_refs);
@@ -303,7 +321,7 @@ impl Spec {
         let dialect = Dialect::of(file, &value)?;
         check_top_level_keys(&value)?;
         let mut value = value;
-        let moves = dialect.translate(file, &mut value)?;
+        let moves = dialect.translate(file, &mut value, &self.raw)?;
         // The root document's operations reach into this document, directly
         // or through other documents, so the inspection reads the components
         // they reach as used, and nothing else. The uses were settled when the

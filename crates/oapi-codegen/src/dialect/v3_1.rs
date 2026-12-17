@@ -32,7 +32,9 @@
 //! from its row in [`crate::catalogue`].
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use serde_yaml::Mapping;
 use serde_yaml::Value;
@@ -45,17 +47,34 @@ use crate::catalogue::Step;
 use crate::catalogue::Traversal;
 use crate::diagnostic::pointer;
 use crate::dialect::Dialect;
+use crate::dialect::Documents;
 use crate::dialect::Moves;
 use crate::error::Error;
 use crate::error::Result;
 use crate::lower::validate::Diagnostics;
 
-/// The schema dialects a 3.1 document may declare: the OpenAPI base dialect,
-/// under the identifier each 3.1 release gives it, and plain JSON Schema
-/// 2020-12, of which the base dialect only adds annotations.
-const SCHEMA_DIALECTS: [&str; 2] = [
-    "https://spec.openapis.org/oas/3.1/dialect/",
-    "https://json-schema.org/draft/2020-12/schema",
+/// The OpenAPI base dialect, which names each of its releases below this
+/// prefix: `base` for the current one, and the date of an earlier one.
+const OAS_DIALECT: &str = "https://spec.openapis.org/oas/3.1/dialect/";
+
+/// Plain JSON Schema 2020-12, of which the OpenAPI base dialect only adds
+/// annotations.
+const JSON_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+
+/// The extensions that name the values of an `enum`, one name for each value
+/// at the same position.
+const ENUM_NAMES: [&str; 2] = ["x-enum-varnames", "x-enumNames"];
+
+/// The keywords that shape an object. Written beside a `$ref`, they become a
+/// member of the `allOf` that holds the `$ref`, as 3.0 writes an object that
+/// extends another.
+const OBJECT_SHAPE: [&str; 6] = [
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "minProperties",
+    "maxProperties",
 ];
 
 /// The type name that admits only `null`.
@@ -99,14 +118,19 @@ const GO_EXTENSION: &str = "x-go-";
 /// A node is rewritten when the walk leaves it, after the nodes inside it, so
 /// each rejection names the pointer the document wrote, and a reshape moves
 /// nodes that are already in their 3.0 form.
-pub(crate) fn translate(document: &str, value: &mut Value) -> Result<Moves> {
+pub(crate) fn translate(document: &str, value: &mut Value, documents: &dyn Documents) -> Result<Moves> {
     let mut translation = Translation {
         document,
         problems: Diagnostics::new(),
         replaced: Vec::new(),
         moves: Moves::new(),
         null_members: HashSet::new(),
-        nullable_refs: nullable_components(value),
+        nulls: Nulls {
+            written: Rc::new(value.clone()),
+            documents,
+            known: HashMap::new(),
+            resolving: HashSet::new(),
+        },
     };
     catalogue::walk_mut(value, Dialect::V3_1, &mut |step, slot, node| match step {
         Step::Enter => translation.enter(slot, node),
@@ -132,9 +156,8 @@ struct Translation<'a> {
     /// The paths of the `null` members of each `oneOf` and `anyOf`. The
     /// union reads them, so they are left as written until it drops them.
     null_members: HashSet<String>,
-    /// The `$ref`s, as the document writes them, of its own component
-    /// schemas that admit `null`.
-    nullable_refs: HashSet<String>,
+    /// What `null` validates against.
+    nulls: Nulls<'a>,
 }
 
 impl Translation<'_> {
@@ -235,9 +258,10 @@ impl Translation<'_> {
     fn schema_dialect(&mut self, path: &str, declared: &Value) {
         let accepted = declared.as_str().is_some_and(|uri| {
             let uri = uri.trim_end_matches('#');
-            return SCHEMA_DIALECTS
-                .iter()
-                .any(|dialect| return uri == *dialect || (dialect.ends_with('/') && uri.starts_with(dialect)));
+            let release = uri.strip_prefix(OAS_DIALECT).is_some_and(|release| {
+                return release == "base" || is_date(release);
+            });
+            return uri == JSON_SCHEMA_DIALECT || release;
         });
         if !accepted {
             self.reject(
@@ -286,7 +310,7 @@ impl Translation<'_> {
         if let Some(declared) = mapping.remove("$schema") {
             self.schema_dialect(&pointer(path, "$schema"), &declared);
         }
-        self.wrap_reference(path, mapping);
+        let wrapped = self.wrap_reference(path, mapping);
         self.types(path, mapping, replaced);
         self.constant(path, mapping, replaced);
         // Before the union: a member that joins the schema keeps the `enum`
@@ -295,6 +319,9 @@ impl Translation<'_> {
         self.null_members(path, mapping, replaced);
         exclusive_bounds(mapping);
         content(mapping);
+        if wrapped {
+            self.extend_reference(path, mapping);
+        }
     }
 
     /// Reject the 3.0 keywords that 3.1 removed, where they change the value.
@@ -424,18 +451,18 @@ impl Translation<'_> {
                     nulls = nulls.saturating_add(1);
                     continue;
                 }
-                if member_admits_null(&member, &self.nullable_refs) {
+                if self.nulls.admits("", &member) {
                     nulls = nulls.saturating_add(1);
                 }
                 kept.push(index);
                 members.push(member);
             }
             let union = pointer(path, key);
-            let passes = null_passes(mapping, &self.nullable_refs);
+            let passes = self.nulls.admits_beside("", mapping, key);
             let admits_null = (key == "anyOf" || nulls == 1) && passes;
             if admits_null {
                 mapping.insert(Value::from("nullable"), Value::Bool(true));
-            } else if self.keeps_null_out(key, &union, passes, mapping) {
+            } else if self.keeps_null_out(key, &union, passes, &kept, mapping) {
                 continue;
             } else {
                 // `null` stays out, and every member keeps it out.
@@ -469,17 +496,30 @@ impl Translation<'_> {
     }
 
     /// Keep `null` out of every member of the union `key`, as the schema
-    /// around it does. Report whether the union has no 3.0 form, because a
-    /// member admits `null` in a way the translation cannot take back and
-    /// nothing beside the union keeps `null` out.
-    fn keeps_null_out(&mut self, key: &str, union: &str, passes: bool, mapping: &mut Mapping) -> bool {
+    /// around it does. `kept` gives where the document wrote each member.
+    /// Report whether the union has no 3.0 form: a member admits only `null`,
+    /// and so nothing once `null` is out, or a member admits `null` in a way
+    /// the translation cannot take back while nothing beside the union keeps
+    /// `null` out.
+    fn keeps_null_out(&mut self, key: &str, union: &str, passes: bool, kept: &[usize], mapping: &mut Mapping) -> bool {
         let Some(Value::Sequence(members)) = mapping.get_mut(key) else {
             return false;
         };
-        members.iter_mut().for_each(exclude_null_from);
-        let unexcluded = members
-            .iter()
-            .any(|member| return member_admits_null(member, &self.nullable_refs));
+        let mut emptied = None;
+        for (member, written) in members.iter_mut().zip(kept) {
+            if exclude_null_from(member) && emptied.is_none() {
+                emptied = Some(*written);
+            }
+        }
+        if let Some(written) = emptied {
+            self.reject(
+                &pointer(union, &written.to_string()),
+                format!("a member of a `{key}` that keeps `null` out admits only `null`, so it admits no value, which has no 3.0 form"),
+                "Drop the member.",
+            );
+            return true;
+        }
+        let unexcluded = members.iter().any(|member| return self.nulls.admits("", member));
         if passes && unexcluded {
             self.reject(
                 union,
@@ -608,16 +648,17 @@ impl Translation<'_> {
     /// replaces them. The `allOf` is how 3.0 writes the 3.1 meaning. A keyword
     /// that only documents, or an `x-go-` key the generator ignores, needs no
     /// wrapper, and is dropped from a `$ref` that has nothing else beside it.
-    fn wrap_reference(&mut self, path: &str, mapping: &mut Mapping) {
+    /// Report whether it did.
+    fn wrap_reference(&mut self, path: &str, mapping: &mut Mapping) -> bool {
         let Some(reference) = mapping.get("$ref").cloned() else {
-            return;
+            return false;
         };
         if mapping
             .keys()
             .all(|key| return key.as_str() == Some("$ref") || documents_only(key))
         {
             mapping.retain(|key, _| return key.as_str() == Some("$ref"));
-            return;
+            return false;
         }
         mapping.remove("$ref");
         let mut member = Mapping::new();
@@ -641,107 +682,211 @@ impl Translation<'_> {
             }
         }
         self.moves.record(moved);
-    }
-}
-
-/// Whether the keywords beside a union let `null` through: the schema's
-/// `type`, if it writes one, is nullable, its `enum`, if it writes one, holds
-/// `null`, and each member of its `allOf` admits `null`.
-fn null_passes(mapping: &Mapping, nullable_refs: &HashSet<String>) -> bool {
-    let typed = mapping.contains_key("type") && mapping.get("nullable") != Some(&Value::Bool(true));
-    let all_of = mapping.get("allOf").and_then(Value::as_sequence).is_none_or(|members| {
-        return members.iter().all(|member| {
-            return member.get("nullable") == Some(&Value::Bool(true))
-                || reference(member).is_some_and(|target| return nullable_refs.contains(target));
-        });
-    });
-    return !typed && all_of && enum_admits_null(mapping);
-}
-
-/// Whether a translated member of a union admits `null`: it is nullable, it
-/// names one of the document's own components that admits `null`, its
-/// `enum` holds `null` and no `type` keeps `null` out, or it says nothing
-/// that keeps `null` out, as a member that only constrains strings, numbers,
-/// objects, or arrays does.
-///
-/// A `$ref` to another document reads as a schema that keeps `null` out.
-/// The translation reads only the document it translates, and the schema a
-/// `$ref` names is nearly always an object.
-fn member_admits_null(member: &Value, nullable_refs: &HashSet<String>) -> bool {
-    let Some(mapping) = member.as_mapping() else {
-        return false;
-    };
-    if mapping.get("nullable") == Some(&Value::Bool(true)) {
         return true;
     }
-    if let Some(target) = reference(member) {
-        return nullable_refs.contains(target);
+
+    /// Move the keywords that shape an object, written beside a `$ref`, into
+    /// a member of their own at the end of the `allOf` that holds the `$ref`.
+    /// The value must match both, and the generator merges the members of an
+    /// `allOf` of objects into one type. The member says `type: object`, as
+    /// the generator reads only an object there; the `$ref` it extends names
+    /// an object, or the generator rejects the `allOf`.
+    ///
+    /// It runs once the schema is in its 3.0 form, since the walk does not
+    /// visit the member it makes.
+    fn extend_reference(&mut self, path: &str, mapping: &mut Mapping) {
+        let object = mapping
+            .get("type")
+            .is_none_or(|declared| return declared.as_str() == Some("object"));
+        let shaped = OBJECT_SHAPE.iter().any(|key| return mapping.contains_key(*key));
+        if !object || !shaped {
+            return;
+        }
+        let Some(Value::Sequence(members)) = mapping.get("allOf") else {
+            return;
+        };
+        let at = pointer(&pointer(path, "allOf"), &members.len().to_string());
+        let mut member = Mapping::new();
+        member.insert(Value::from("type"), Value::from("object"));
+        let mut moved = Vec::new();
+        for key in OBJECT_SHAPE {
+            if let Some(value) = mapping.remove(key) {
+                moved.push((pointer(&at, key), pointer(path, key)));
+                member.insert(Value::from(key), value);
+            }
+        }
+        if let Some(Value::Sequence(members)) = mapping.get_mut("allOf") {
+            members.push(Value::Mapping(member));
+        }
+        self.moves.record(moved);
     }
-    if mapping.contains_key("type") {
-        return false;
+}
+
+/// What `null` validates against, as the documents write their schemas.
+///
+/// A schema admits `null` when each keyword it writes does: a `type` that
+/// names `null`, or `nullable: true`; a `const` or an `enum` that holds
+/// `null`; the schema a `$ref` names; each member of an `allOf`, a member of
+/// an `anyOf`, and exactly one member of a `oneOf`; and a `not` whose schema
+/// keeps `null` out. Every other keyword constrains only strings, numbers,
+/// objects, or arrays, so `null` passes it. The 3.1 form and the 3.0 form
+/// read alike, since a union reads its members once they are translated, and
+/// a `$ref` reads the schema it names as the document writes it.
+struct Nulls<'a> {
+    /// The document the translation reads, as it is written.
+    written: Rc<Value>,
+    /// The other documents a `$ref` names.
+    documents: &'a dyn Documents,
+    /// What the schema each `$ref` resolved so far names admits, by its
+    /// document and pointer.
+    known: HashMap<String, bool>,
+    /// The `$ref`s being resolved, so a schema that names itself ends.
+    resolving: HashSet<String>,
+}
+
+impl Nulls<'_> {
+    /// Whether `null` validates against `schema`, written in `file`, or in
+    /// the document the translation reads when `file` is empty.
+    fn admits(&mut self, file: &str, schema: &Value) -> bool {
+        return match schema {
+            Value::Bool(admits) => *admits,
+            Value::Mapping(mapping) => self.admits_beside(file, mapping, ""),
+            _ => false,
+        };
     }
-    if mapping.contains_key("enum") {
-        return enum_admits_null(mapping);
+
+    /// Whether `null` validates against each keyword of `mapping` but `skip`.
+    fn admits_beside(&mut self, file: &str, mapping: &Mapping, skip: &str) -> bool {
+        if mapping.get("nullable") == Some(&Value::Bool(true)) {
+            return true;
+        }
+        for (key, value) in mapping {
+            let Some(key) = key.as_str().filter(|key| return *key != skip) else {
+                continue;
+            };
+            let admits = match key {
+                "type" => names_null(value),
+                "const" => value.is_null(),
+                "enum" => value
+                    .as_sequence()
+                    .is_some_and(|values| return values.iter().any(Value::is_null)),
+                "$ref" => value.as_str().is_some_and(|target| return self.reference(file, target)),
+                "allOf" => sequence(value).iter().all(|member| return self.admits(file, member)),
+                "anyOf" => sequence(value).iter().any(|member| return self.admits(file, member)),
+                "oneOf" => {
+                    sequence(value)
+                        .iter()
+                        .filter(|member| return self.admits(file, member))
+                        .count()
+                        == 1
+                }
+                "not" => !self.admits(file, value),
+                _ => true,
+            };
+            if !admits {
+                return false;
+            }
+        }
+        return true;
     }
-    return !["allOf", "oneOf", "anyOf", "not", "const"]
-        .iter()
-        .any(|key| return mapping.contains_key(*key));
+
+    /// Whether `null` validates against the schema `target` names, a `$ref`
+    /// written in `file`. A schema that cannot be found, or that names itself
+    /// before it says anything else, reads as one that keeps `null` out; the
+    /// loader reports a `$ref` it cannot resolve.
+    fn reference(&mut self, file: &str, target: &str) -> bool {
+        let (named, fragment) = target.split_once('#').unwrap_or((target, ""));
+        let file = if named.is_empty() { file } else { named };
+        let key = format!("{file}#{fragment}");
+        if let Some(admits) = self.known.get(&key) {
+            return *admits;
+        }
+        if !self.resolving.insert(key.clone()) {
+            return false;
+        }
+        let document = if file.is_empty() {
+            Some(Rc::clone(&self.written))
+        } else {
+            self.documents.written(file)
+        };
+        let admits = document
+            .as_deref()
+            .and_then(|document| return resolve(document, fragment))
+            .is_some_and(|schema| return self.admits(file, schema));
+        self.resolving.remove(&key);
+        self.known.insert(key, admits);
+        return admits;
+    }
+}
+
+/// Whether a `type`, as 3.0 or 3.1 writes it, names `null`.
+fn names_null(declared: &Value) -> bool {
+    return match declared {
+        Value::String(name) => name == NULL,
+        Value::Sequence(names) => names.iter().any(|name| return name.as_str() == Some(NULL)),
+        _ => false,
+    };
+}
+
+/// The members of a list keyword, or none when it writes no list.
+fn sequence(value: &Value) -> &[Value] {
+    return value.as_sequence().map_or(&[], Vec::as_slice);
+}
+
+/// The node at the JSON pointer `fragment` in `document`.
+fn resolve<'v>(document: &'v Value, fragment: &str) -> Option<&'v Value> {
+    if fragment.is_empty() {
+        return Some(document);
+    }
+    return fragment
+        .strip_prefix('/')?
+        .split('/')
+        .try_fold(document, |node, token| {
+            let token = token.replace("~1", "/").replace("~0", "~");
+            return match node {
+                Value::Mapping(mapping) => mapping.get(token.as_str()),
+                Value::Sequence(values) => token.parse::<usize>().ok().and_then(|index| return values.get(index)),
+                _ => None,
+            };
+        });
 }
 
 /// Keep `null` out of a translated member of a union: drop its `nullable`,
-/// and `null` from its `enum`.
-fn exclude_null_from(member: &mut Value) {
+/// and `null` from its `enum`, with the name each extension gives it. Report
+/// whether that leaves the `enum` empty.
+fn exclude_null_from(member: &mut Value) -> bool {
     let Some(mapping) = member.as_mapping_mut() else {
-        return;
+        return false;
     };
     mapping.remove("nullable");
-    if let Some(Value::Sequence(values)) = mapping.get_mut("enum") {
-        values.retain(|value| return !value.is_null());
-    }
-}
-
-/// The `$ref` a schema writes, if it writes one.
-fn reference(schema: &Value) -> Option<&str> {
-    return schema.get("$ref").and_then(Value::as_str);
-}
-
-/// The `$ref`s that name the document's own component schemas that admit
-/// `null` as 3.1 writes it: a list of types with `null`, a `const: null`, or
-/// a union with a `null` member.
-fn nullable_components(document: &Value) -> HashSet<String> {
-    let Some(schemas) = document
-        .get("components")
-        .and_then(|components| return components.get("schemas"))
-        .and_then(Value::as_mapping)
-    else {
-        return HashSet::new();
+    let Some(Value::Sequence(values)) = mapping.get_mut("enum") else {
+        return false;
     };
-    return schemas
-        .iter()
-        .filter(|(_, schema)| return admits_null_as_written(schema))
-        .filter_map(|(name, _)| return name.as_str())
-        .map(|name| return format!("#{}", pointer("/components/schemas", name)))
-        .collect();
+    let keep: Vec<bool> = values.iter().map(|value| return !value.is_null()).collect();
+    if keep.iter().all(|kept| return *kept) {
+        return false;
+    }
+    let mut kept = keep.iter();
+    values.retain(|_| return kept.next().copied().unwrap_or(true));
+    let emptied = values.is_empty();
+    for extension in ENUM_NAMES {
+        if let Some(Value::Sequence(names)) = mapping.get_mut(extension)
+            && names.len() == keep.len()
+        {
+            let mut kept = keep.iter();
+            names.retain(|_| return kept.next().copied().unwrap_or(true));
+        }
+    }
+    return emptied;
 }
 
-/// Whether a 3.1 schema, as the document writes it, admits `null` by what it
-/// says at its top.
-fn admits_null_as_written(schema: &Value) -> bool {
-    let typed = schema.get("type").is_some_and(|declared| {
-        return match declared {
-            Value::String(name) => name == NULL,
-            Value::Sequence(names) => names.iter().any(|name| return name.as_str() == Some(NULL)),
-            _ => false,
-        };
-    });
-    let constant = schema.get("const").is_some_and(Value::is_null);
-    let union = ["oneOf", "anyOf"].iter().any(|key| {
-        return schema
-            .get(*key)
-            .and_then(Value::as_sequence)
-            .is_some_and(|members| return members.iter().any(is_null_member));
-    });
-    return typed || constant || union;
+/// Whether a release of the OpenAPI base dialect is a date, `YYYY-MM-DD`.
+fn is_date(release: &str) -> bool {
+    let digits = |part: &str, length: usize| {
+        return part.len() == length && part.bytes().all(|byte| return byte.is_ascii_digit());
+    };
+    let parts: Vec<&str> = release.split('-').collect();
+    return matches!(parts.as_slice(), [year, month, day] if digits(year, 4) && digits(month, 2) && digits(day, 2));
 }
 
 /// Whether the schema's `enum`, if it writes one, holds `null`.
@@ -961,9 +1106,26 @@ fn essence(media: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The documents beside the one translated, by the name a `$ref` gives.
+    struct Beside(Vec<(&'static str, &'static str)>);
+
+    impl Documents for Beside {
+        fn written(&self, file: &str) -> Option<Rc<Value>> {
+            return self
+                .0
+                .iter()
+                .find(|(name, _)| return *name == file)
+                .map(|(_, text)| return Rc::new(serde_yaml::from_str(text).expect("parse YAML")));
+        }
+    }
+
     fn translated(yaml: &str) -> Result<Value> {
+        return translated_beside(yaml, &Beside(Vec::new()));
+    }
+
+    fn translated_beside(yaml: &str, documents: &Beside) -> Result<Value> {
         let mut value: Value = serde_yaml::from_str(yaml).expect("parse YAML");
-        translate("spec.yaml", &mut value)?;
+        translate("spec.yaml", &mut value, documents)?;
         return Ok(value);
     }
 
@@ -1191,6 +1353,21 @@ mod tests {
                 "{oneOf: [{type: [integer, 'null']}, {type: string}, {type: 'null'}]}",
                 "{oneOf: [{type: integer}, {type: string}]}",
             ),
+            // A union that keeps `null` out drops it from each member's
+            // `enum`, and the name each extension gives it.
+            (
+                "{oneOf: [{type: [string, 'null'], enum: [null, a, b], x-enum-varnames: [Null, A, B]}, {type: 'null'}]}",
+                "{type: string, enum: [a, b], x-enum-varnames: [A, B]}",
+            ),
+            // Keywords that shape an object beside a `$ref` extend it.
+            (
+                "{$ref: '#/components/schemas/T', description: d, type: object, properties: {id: {type: string}}, required: [id]}",
+                "{description: d, allOf: [{$ref: '#/components/schemas/T'}, {type: object, properties: {id: {type: string}}, required: [id]}]}",
+            ),
+            (
+                "{$ref: '#/components/schemas/T', maxLength: 5}",
+                "{allOf: [{$ref: '#/components/schemas/T'}], maxLength: 5}",
+            ),
             // A keyword the generator does not read generates no type, so a
             // construct below it with no Rust type is no error.
             (
@@ -1253,6 +1430,17 @@ mod tests {
                 "{oneOf: [{minLength: 1}, {type: 'null'}]}",
                 "/components/schemas/S/oneOf",
             ),
+            // A member admits `null` through a composition.
+            (
+                "{oneOf: [{allOf: [{type: [string, 'null']}]}, {type: 'null'}]}",
+                "/components/schemas/S/oneOf",
+            ),
+            // A member that admits only `null` admits nothing once the union
+            // keeps `null` out.
+            (
+                "{oneOf: [{type: [string, 'null'], enum: [null]}, {type: integer}, {type: 'null'}]}",
+                "/components/schemas/S/oneOf/0",
+            ),
             // A node is reported where the document writes it, before the
             // union or the `$ref` around it is reshaped.
             (
@@ -1277,7 +1465,7 @@ mod tests {
     fn a_reference_to_a_nullable_component_admits_null() {
         let document = |s: &str| {
             return format!(
-                "openapi: 3.1.0\ncomponents:\n  schemas:\n    Text: {{type: [string, 'null']}}\n    Name: {{type: string}}\n    S: {s}\n"
+                "openapi: 3.1.0\ncomponents:\n  schemas:\n    Text: {{type: [string, 'null']}}\n    Name: {{type: string}}\n    Alias: {{$ref: '#/components/schemas/Text'}}\n    Coded: {{type: [string, 'null'], enum: [x]}}\n    Loop: {{$ref: '#/components/schemas/Loop'}}\n    S: {s}\n"
             );
         };
         let rejected = translated(&document(
@@ -1286,6 +1474,38 @@ mod tests {
         assert!(
             matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
             "{rejected:?}"
+        );
+        let rejected = translated(&document(
+            "{oneOf: [{$ref: '#/components/schemas/Alias'}, {type: 'null'}]}",
+        ));
+        assert!(
+            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
+            "an alias of a nullable component admits `null`: {rejected:?}"
+        );
+        for kept_out in ["Coded", "Loop"] {
+            let value = translated(&document(&format!(
+                "{{oneOf: [{{$ref: '#/components/schemas/{kept_out}'}}, {{type: 'null'}}]}}"
+            )))
+            .expect("translate");
+            assert_eq!(
+                value["components"]["schemas"]["S"],
+                yaml(&format!(
+                    "{{nullable: true, allOf: [{{$ref: '#/components/schemas/{kept_out}'}}]}}"
+                )),
+                "{kept_out}"
+            );
+        }
+        let beside = Beside(vec![(
+            "common.yaml",
+            "openapi: 3.1.0\ncomponents:\n  schemas:\n    Text: {$ref: '#/components/schemas/Inner'}\n    Inner: {type: [string, 'null']}\n",
+        )]);
+        let rejected = translated_beside(
+            &document("{oneOf: [{$ref: 'common.yaml#/components/schemas/Text'}, {type: 'null'}]}"),
+            &beside,
+        );
+        assert!(
+            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
+            "a component of another document admits `null`: {rejected:?}"
         );
         let value = translated(&document(
             "{oneOf: [{$ref: '#/components/schemas/Name'}, {type: 'null'}]}",
@@ -1310,9 +1530,9 @@ mod tests {
     #[test]
     fn reshapes_record_where_the_document_wrote_each_node() {
         let mut value = yaml(
-            "openapi: 3.1.0\ncomponents:\n  schemas:\n    S:\n      anyOf:\n        - type: 'null'\n        - $ref: '#/components/schemas/T'\n          allOf: [{type: object}, {contains: {}}]\n    U: {oneOf: [{type: 'null'}, {type: string}, {type: integer}]}\n    V: {const: on}\n",
+            "openapi: 3.1.0\ncomponents:\n  schemas:\n    S:\n      anyOf:\n        - type: 'null'\n        - $ref: '#/components/schemas/T'\n          allOf: [{type: object}, {contains: {}}]\n    U: {oneOf: [{type: 'null'}, {type: string}, {type: integer}]}\n    V: {const: on}\n    W: {$ref: '#/components/schemas/T', properties: {a: {type: string}}}\n",
         );
-        let moves = translate("spec.yaml", &mut value).expect("translate");
+        let moves = translate("spec.yaml", &mut value, &Beside(Vec::new())).expect("translate");
         let schemas = "/components/schemas";
         for (now, written) in [
             ("S/allOf/0", "S/anyOf/1"),
@@ -1322,6 +1542,8 @@ mod tests {
             ("U/oneOf/0", "U/oneOf/1"),
             ("U/oneOf/1/type", "U/oneOf/2/type"),
             ("V/enum/0", "V/const/0"),
+            ("W/allOf/0/$ref", "W/$ref"),
+            ("W/allOf/1/properties/a", "W/properties/a"),
         ] {
             assert_eq!(
                 moves.written(&format!("{schemas}/{now}")),
@@ -1401,6 +1623,10 @@ mod tests {
                 "/jsonSchemaDialect",
             ),
             (
+                "openapi: 3.1.0\njsonSchemaDialect: 'https://spec.openapis.org/oas/3.1/dialect/custom'\n",
+                "/jsonSchemaDialect",
+            ),
+            (
                 "openapi: 3.1.0\ncomponents:\n  securitySchemes:\n    tls: {type: mutualTLS}\n",
                 "/components/securitySchemes/tls/type",
             ),
@@ -1409,6 +1635,14 @@ mod tests {
                 Err(Error::UnsupportedConstruct { path, .. }) => assert_eq!(path, at, "{document}"),
                 other => panic!("`{document}` must be rejected, got {other:?}"),
             }
+        }
+        for dialect in [
+            "https://spec.openapis.org/oas/3.1/dialect/base",
+            "https://spec.openapis.org/oas/3.1/dialect/2024-11-10",
+            "https://json-schema.org/draft/2020-12/schema",
+        ] {
+            let document = format!("openapi: 3.1.0\njsonSchemaDialect: '{dialect}'\n");
+            assert!(translated(&document).is_ok(), "{dialect}");
         }
     }
 }

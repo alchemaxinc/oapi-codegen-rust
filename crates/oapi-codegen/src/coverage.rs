@@ -816,7 +816,20 @@ impl Sweep<'_> {
                 }
                 self.value_notes(context, &key, child, &at, below_replacement);
             }
+            // A schema under a keyword the generator does not read, such as
+            // `contains` or `contentSchema`, generates no type, as one below
+            // an `x-rust-type` does not.
+            let unread = matches!(context, Context::Schema | Context::PropertySchema)
+                && !matches!(field.traversal, Traversal::Literal)
+                && !matches!(field.handling, Handling::Read)
+                && self.replaced_at.is_none();
+            if unread {
+                self.replaced_at = Some(depth);
+            }
             self.walk(child, field.traversal, &at, depth + 1);
+            if unread {
+                self.replaced_at = None;
+            }
         }
         // The replacing schema's own notes still apply: a constraint written on
         // it reaches no type, and the lowering reports that as an error.
@@ -1236,6 +1249,26 @@ mod tests {
             "components: {schemas: {Point: {type: array, x-rust-type: Point, prefixItems: [{type: number}], contains: {}}}}",
         );
         assert!(replaced.problems.is_empty(), "{:?}", replaced.problems);
+
+        // No type is generated below a keyword the generator does not read,
+        // so a construct there is no error, and the keyword still warns.
+        for unread in [
+            "{type: array, contains: {type: array, prefixItems: [{type: string}]}}",
+            "{type: string, contentMediaType: application/json, contentSchema: {type: array, prefixItems: [{type: string}]}}",
+            "{type: string, $defs: {Pair: {type: array, prefixItems: [{type: string}]}}}",
+        ] {
+            let sweep = inspect_31(&format!("components: {{schemas: {{S: {unread}}}}}"));
+            assert!(sweep.problems.is_empty(), "{unread}: {:?}", sweep.problems);
+        }
+        let contains = inspect_31("components: {schemas: {S: {type: array, contains: {prefixItems: [{}]}}}}");
+        assert!(
+            contains
+                .warnings
+                .iter()
+                .any(|warning| return warning.path == "/components/schemas/S/contains"),
+            "{:?}",
+            contains.warnings
+        );
 
         let annotated = inspect_31("components: {schemas: {S: {type: string, examples: [a], $comment: c}}}");
         assert!(annotated.problems.is_empty() && annotated.warnings.is_empty());
