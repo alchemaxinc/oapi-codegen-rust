@@ -296,11 +296,13 @@ The union rules follow what 3.1 admits. A schema admits `null` when each keyword
 it writes does, as JSON Schema validates `null`: a `type`, `const`, or `enum`
 that holds `null`, the schema a `$ref` names, each member of an `allOf`, a member
 of an `anyOf`, exactly one member of a `oneOf`, and a `not` that keeps `null` out.
+A union reads its members and the keywords beside it as the document writes them.
 A `$ref` is followed into the document it names, as written, and a `$ref` that
-names itself reads as one that keeps `null` out. A union admits `null` only when
+names itself, or a chain longer than the loader follows, reads as one that keeps
+`null` out. A union admits `null` only when
 the keywords beside it let `null` through, and a `oneOf` in which two members
-admit `null` keeps it out. A union that keeps `null` out drops it from each
-member's `nullable` and `enum`, and from the names `x-enum-varnames` and
+admit `null` keeps it out. A union that keeps `null` out drops it from the schema
+that holds it and from each member's `nullable` and `enum`, and from the names `x-enum-varnames` and
 `x-enumNames` give it. A member that then admits nothing, or that admits `null`
 in a way the translation cannot take back, such as an untyped member, is an
 error.
@@ -349,7 +351,8 @@ dialect, under `base` or the date of one of its releases, or as JSON Schema
 In 3.1 a `$ref` applies beside the keywords around it, so the 3.0 warning about
 ignored siblings does not apply to a 3.1 schema. A keyword beside the `$ref` of a
 parameter, a body, or a response is still ignored, apart from the `summary` and
-`description` that 3.1 allows there.
+`description` that 3.1 allows there. Each such keyword warns, and neither the
+translation nor the inspection reads what lies below it.
 
 ### Adding a version
 

@@ -510,6 +510,14 @@ pub(crate) fn response_key(key: &str) -> bool {
 }
 
 impl Context {
+    /// Whether an object of this kind that is a `$ref` ignores the keys
+    /// beside it. A schema applies them beside the `$ref`, and a path item
+    /// adds them to the one it names; every other Reference Object ignores
+    /// them, so no walk enters them.
+    pub(crate) fn ignores_reference_siblings(self) -> bool {
+        return self.references() && !matches!(self, Self::Schema | Self::PropertySchema | Self::PathItem);
+    }
+
     /// Whether an object of this kind may be a `$ref` in its place.
     pub(crate) fn references(self) -> bool {
         return matches!(
@@ -601,6 +609,9 @@ fn walk_children(
     let Some(mapping) = value.as_mapping_mut() else {
         return;
     };
+    if context.ignores_reference_siblings() && mapping.contains_key("$ref") {
+        return;
+    }
     for (key, child) in mapping.iter_mut() {
         let key = match key {
             Value::String(key) => key.clone(),

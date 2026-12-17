@@ -442,27 +442,37 @@ impl Translation<'_> {
             if !members.iter().any(is_null_member) {
                 continue;
             }
-            // The members that admit `null`: each `null` member, and each
-            // other member that admits it, as far as the member says.
+            // The members that admit `null`, read as the document writes
+            // them: a translated member may say `nullable` where a keyword
+            // beside it still keeps `null` out. The walk rewrites a node only
+            // when it leaves it, so this schema still sits where the document
+            // writes it.
+            let union = pointer(path, key);
+            let written = Rc::clone(&self.nulls.written);
             let mut nulls: usize = 0;
             let mut kept: Vec<usize> = Vec::new();
             for (index, member) in std::mem::take(members).into_iter().enumerate() {
-                if is_null_member(&member) {
+                let null_member = is_null_member(&member);
+                let admits = match resolve(&written, &pointer(&union, &index.to_string())) {
+                    Some(written) => self.nulls.admits("", written),
+                    None => null_member || self.nulls.admits("", &member),
+                };
+                if admits {
                     nulls = nulls.saturating_add(1);
-                    continue;
                 }
-                if self.nulls.admits("", &member) {
-                    nulls = nulls.saturating_add(1);
+                if !null_member {
+                    kept.push(index);
+                    members.push(member);
                 }
-                kept.push(index);
-                members.push(member);
             }
-            let union = pointer(path, key);
-            let passes = self.nulls.admits_beside("", mapping, key);
+            let passes = match resolve(&written, path).and_then(Value::as_mapping) {
+                Some(written) => self.nulls.admits_beside("", written, key),
+                None => self.nulls.admits_beside("", mapping, key),
+            };
             let admits_null = (key == "anyOf" || nulls == 1) && passes;
             if admits_null {
                 mapping.insert(Value::from("nullable"), Value::Bool(true));
-            } else if self.keeps_null_out(key, &union, passes, &kept, mapping) {
+            } else if self.keeps_null_out(path, key, passes, &kept, mapping) {
                 continue;
             } else {
                 // `null` stays out, and every member keeps it out.
@@ -495,19 +505,22 @@ impl Translation<'_> {
         }
     }
 
-    /// Keep `null` out of every member of the union `key`, as the schema
-    /// around it does. `kept` gives where the document wrote each member.
+    /// Keep `null` out of every member of the union `key`, and of the schema
+    /// at `path` that holds it, whose `type` may have let `null` in. `kept`
+    /// gives where the document wrote each member.
     /// Report whether the union has no 3.0 form: a member admits only `null`,
     /// and so nothing once `null` is out, or a member admits `null` in a way
     /// the translation cannot take back while nothing beside the union keeps
     /// `null` out.
-    fn keeps_null_out(&mut self, key: &str, union: &str, passes: bool, kept: &[usize], mapping: &mut Mapping) -> bool {
+    fn keeps_null_out(&mut self, path: &str, key: &str, passes: bool, kept: &[usize], mapping: &mut Mapping) -> bool {
+        let union = &pointer(path, key);
         let Some(Value::Sequence(members)) = mapping.get_mut(key) else {
             return false;
         };
         let mut emptied = None;
         for (member, written) in members.iter_mut().zip(kept) {
-            if exclude_null_from(member) && emptied.is_none() {
+            let emptied_here = member.as_mapping_mut().is_some_and(exclude_null_from);
+            if emptied_here && emptied.is_none() {
                 emptied = Some(*written);
             }
         }
@@ -527,6 +540,14 @@ impl Translation<'_> {
                     "a `{key}` in which more than one member admits `null` admits every value of those members but `null`, which has no 3.0 form"
                 ),
                 "Drop the `null` member, or keep `null` out of the other members.",
+            );
+            return true;
+        }
+        if exclude_null_from(mapping) {
+            self.reject(
+                &pointer(path, "enum"),
+                format!("an `enum` of only `null` beside a `{key}` that keeps `null` out admits no value, which has no 3.0 form"),
+                "Drop the `null` member, or the `enum`.",
             );
             return true;
         }
@@ -660,6 +681,11 @@ impl Translation<'_> {
             mapping.retain(|key, _| return key.as_str() == Some("$ref"));
             return false;
         }
+        // An `allOf` that is not a list stays as written, for the inspection
+        // to reject.
+        if mapping.get("allOf").is_some_and(|all_of| return !all_of.is_sequence()) {
+            return false;
+        }
         mapping.remove("$ref");
         let mut member = Mapping::new();
         member.insert(Value::from("$ref"), reference);
@@ -677,7 +703,7 @@ impl Translation<'_> {
                 }
                 members.insert(0, member);
             }
-            _ => {
+            Some(_) | None => {
                 mapping.insert(Value::from("allOf"), Value::Sequence(vec![member]));
             }
         }
@@ -791,8 +817,9 @@ impl Nulls<'_> {
     }
 
     /// Whether `null` validates against the schema `target` names, a `$ref`
-    /// written in `file`. A schema that cannot be found, or that names itself
-    /// before it says anything else, reads as one that keeps `null` out; the
+    /// written in `file`. A schema that cannot be found, that names itself
+    /// before it says anything else, or that a chain of `$ref`s longer than
+    /// the loader follows names, reads as one that keeps `null` out; the
     /// loader reports a `$ref` it cannot resolve.
     fn reference(&mut self, file: &str, target: &str) -> bool {
         let (named, fragment) = target.split_once('#').unwrap_or((target, ""));
@@ -801,7 +828,9 @@ impl Nulls<'_> {
         if let Some(admits) = self.known.get(&key) {
             return *admits;
         }
-        if !self.resolving.insert(key.clone()) {
+        // A chain of `$ref`s longer than the loader follows ends here too;
+        // the loader reports it.
+        if self.resolving.len() >= crate::loader::MAX_REF_DEPTH || !self.resolving.insert(key.clone()) {
             return false;
         }
         let document = if file.is_empty() {
@@ -854,10 +883,7 @@ fn resolve<'v>(document: &'v Value, fragment: &str) -> Option<&'v Value> {
 /// Keep `null` out of a translated member of a union: drop its `nullable`,
 /// and `null` from its `enum`, with the name each extension gives it. Report
 /// whether that leaves the `enum` empty.
-fn exclude_null_from(member: &mut Value) -> bool {
-    let Some(mapping) = member.as_mapping_mut() else {
-        return false;
-    };
+fn exclude_null_from(mapping: &mut Mapping) -> bool {
     mapping.remove("nullable");
     let Some(Value::Sequence(values)) = mapping.get_mut("enum") else {
         return false;
@@ -1522,6 +1548,55 @@ mod tests {
         assert_eq!(
             value["components"]["schemas"]["S"],
             yaml("{nullable: true, allOf: [{$ref: '#/components/schemas/Text'}]}")
+        );
+    }
+
+    /// A union reads its members as the document writes them, keeps `null`
+    /// out of the schema that holds it when it keeps `null` out, and leaves a
+    /// malformed `allOf` beside a `$ref` for the inspection.
+    #[test]
+    fn a_union_reads_null_as_written() {
+        let value =
+            schema("{oneOf: [{x-rust-type: String, type: [string, 'null'], allOf: [{type: string}]}, {type: 'null'}]}")
+                .expect("translate");
+        assert_eq!(value["nullable"], Value::Bool(true), "{value:?}");
+        let value = schema("{type: [string, 'null'], oneOf: [{type: string}, {type: 'null'}, {type: 'null'}]}")
+            .expect("translate");
+        assert_eq!(value["nullable"], Value::Null, "{value:?}");
+        assert_eq!(value["type"], Value::from("string"));
+        let value = schema("{$ref: '#/components/schemas/T', allOf: {}}").expect("translate");
+        assert_eq!(value, yaml("{$ref: '#/components/schemas/T', allOf: {}}"));
+    }
+
+    /// A chain of `$ref`s longer than the loader follows reads as one that
+    /// keeps `null` out, so the translation ends.
+    #[test]
+    fn a_long_chain_of_references_ends() {
+        let length = crate::loader::MAX_REF_DEPTH.saturating_mul(4);
+        let mut document = String::from("openapi: 3.1.0\ncomponents:\n  schemas:\n");
+        for link in 0..length {
+            document.push_str(&format!(
+                "    A{link}: {{$ref: '#/components/schemas/A{}'}}\n",
+                link.saturating_add(1)
+            ));
+        }
+        document.push_str(&format!("    A{length}: {{type: [string, 'null']}}\n"));
+        document.push_str("    S: {oneOf: [{$ref: '#/components/schemas/A0'}, {type: 'null'}]}\n");
+        let value = translated(&document).expect("translate");
+        assert_eq!(value["components"]["schemas"]["S"]["nullable"], Value::Bool(true));
+    }
+
+    /// The keys beside a `$ref` to a parameter, a body, or a response are
+    /// ignored, so nothing there is translated or rejected.
+    #[test]
+    fn the_siblings_of_a_reference_object_are_left_alone() {
+        let value = translated(
+            "openapi: 3.1.0\ncomponents:\n  parameters:\n    P: {$ref: '#/components/parameters/Q', schema: {type: [string, integer]}}\n",
+        )
+        .expect("translate");
+        assert_eq!(
+            value["components"]["parameters"]["P"]["schema"],
+            yaml("{type: [string, integer]}")
         );
     }
 

@@ -826,7 +826,11 @@ impl Sweep<'_> {
             if unread {
                 self.replaced_at = Some(depth);
             }
-            self.walk(child, field.traversal, &at, depth + 1);
+            // The siblings of a Reference Object that is not a schema are
+            // ignored, so nothing below them is read; each still warns.
+            if !(reference && context.ignores_reference_siblings()) {
+                self.walk(child, field.traversal, &at, depth + 1);
+            }
             if unread {
                 self.replaced_at = None;
             }
@@ -1268,6 +1272,21 @@ mod tests {
                 .any(|warning| return warning.path == "/components/schemas/S/contains"),
             "{:?}",
             contains.warnings
+        );
+
+        // The siblings of a Reference Object that is not a schema are
+        // ignored: each warns, and nothing below them is an error.
+        let ignored = inspect_31(
+            "components: {parameters: {P: {$ref: '#/components/parameters/Q', schema: {type: array, prefixItems: [{}]}}}}",
+        );
+        assert!(ignored.problems.is_empty(), "{:?}", ignored.problems);
+        assert!(
+            ignored
+                .warnings
+                .iter()
+                .any(|warning| return warning.path == "/components/parameters/P/schema"),
+            "{:?}",
+            ignored.warnings
         );
 
         let annotated = inspect_31("components: {schemas: {S: {type: string, examples: [a], $comment: c}}}");
