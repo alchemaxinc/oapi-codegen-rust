@@ -131,6 +131,7 @@ pub(crate) fn translate(document: &str, value: &mut Value, documents: &dyn Docum
             known: HashMap::new(),
             resolving: HashSet::new(),
             cut: false,
+            legacy: HashMap::new(),
         },
     };
     catalogue::walk_mut(value, Dialect::V3_1, &mut |step, slot, node| match step {
@@ -355,7 +356,9 @@ impl Translation<'_> {
         }
     }
 
-    /// Rewrite a list of types as one type plus `nullable`.
+    /// Rewrite a list of types as one type plus `nullable`. The schema is
+    /// nullable when `null` is one of its types and passes the rest of what
+    /// the document writes for it, such as an `allOf` beside the types.
     fn types(&mut self, path: &str, mapping: &mut Mapping, replaced: bool) {
         let Some(declared) = mapping.get("type") else {
             return;
@@ -379,7 +382,9 @@ impl Translation<'_> {
             }
             _ => return,
         };
-        let nullable = names.iter().any(|name| return name == NULL);
+        let written = Rc::clone(&self.nulls.written);
+        let nullable = names.iter().any(|name| return name == NULL)
+            && resolve(&written, path).is_none_or(|schema| return self.nulls.admits("", schema));
         let mut others: Vec<String> = Vec::new();
         for name in names {
             if name != NULL && !others.contains(&name) {
@@ -398,8 +403,13 @@ impl Translation<'_> {
                     mapping.insert(Value::from("nullable"), Value::Bool(true));
                 }
             }
+            // The custom type reads each type, and the schema still says
+            // whether the value may be null.
             _ if replaced => {
                 mapping.remove("type");
+                if nullable {
+                    mapping.insert(Value::from("nullable"), Value::Bool(true));
+                }
             }
             several => {
                 let listed = several
@@ -776,6 +786,9 @@ struct Nulls<'a> {
     /// cycle or a chain too long. What it found then depends on the path that
     /// reached it, so it is not kept in `known`.
     cut: bool,
+    /// Whether each document a `$ref` named is an OpenAPI 3.0 document, in
+    /// which a `$ref` replaces the keys beside it.
+    legacy: HashMap<String, bool>,
 }
 
 impl Nulls<'_> {
@@ -791,6 +804,11 @@ impl Nulls<'_> {
 
     /// Whether `null` validates against each keyword of `mapping` but `skip`.
     fn admits_beside(&mut self, file: &str, mapping: &Mapping, skip: &str) -> bool {
+        if let Some(target) = mapping.get("$ref").and_then(Value::as_str)
+            && self.is_legacy(file)
+        {
+            return self.reference(file, target);
+        }
         if mapping.get("nullable") == Some(&Value::Bool(true)) {
             return true;
         }
@@ -822,6 +840,23 @@ impl Nulls<'_> {
             }
         }
         return true;
+    }
+
+    /// Whether `file`, a document a `$ref` named, is an OpenAPI 3.0 document.
+    /// The document the translation reads is 3.1.
+    fn is_legacy(&mut self, file: &str) -> bool {
+        if file.is_empty() {
+            return false;
+        }
+        if let Some(legacy) = self.legacy.get(file) {
+            return *legacy;
+        }
+        let legacy = self
+            .documents
+            .written(file)
+            .is_some_and(|document| return matches!(Dialect::of(file, &document), Ok(Dialect::V3_0)));
+        self.legacy.insert(file.to_owned(), legacy);
+        return legacy;
     }
 
     /// Whether `null` validates against the schema `target` names, a `$ref`
@@ -1422,6 +1457,16 @@ mod tests {
                 "{maxLength: 5, allOf: [{minLength: 1}], oneOf: [{type: string, readOnly: true}, {type: 'null'}]}",
                 "{maxLength: 5, readOnly: true, nullable: true, allOf: [{minLength: 1}, {type: string, readOnly: true}]}",
             ),
+            // A type list admits `null` only where the rest of the schema does.
+            (
+                "{type: [string, 'null'], allOf: [{type: string}]}",
+                "{type: string, allOf: [{type: string}]}",
+            ),
+            // A custom type that reads several types stays nullable.
+            (
+                "{x-rust-type: 'crate::Scalar', type: [string, integer, 'null']}",
+                "{x-rust-type: 'crate::Scalar', nullable: true}",
+            ),
             // Keywords that shape an object beside a `$ref` extend it.
             (
                 "{$ref: '#/components/schemas/T', description: d, type: object, properties: {id: {type: string}}, required: [id]}",
@@ -1563,6 +1608,25 @@ mod tests {
         assert!(
             matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
             "a component of another document admits `null`: {rejected:?}"
+        );
+        // In a 3.0 document a `$ref` replaces the keys beside it.
+        let legacy = Beside(vec![(
+            "old.yaml",
+            "openapi: 3.0.3\ncomponents:\n  schemas:\n    Named: {$ref: '#/components/schemas/Name', nullable: true}\n    Coded: {$ref: '#/components/schemas/Text', enum: [x]}\n    Name: {type: string}\n    Text: {type: string, nullable: true}\n",
+        )]);
+        let value = translated_beside(
+            &document("{oneOf: [{$ref: 'old.yaml#/components/schemas/Named'}, {type: 'null'}]}"),
+            &legacy,
+        )
+        .expect("translate");
+        assert_eq!(value["components"]["schemas"]["S"]["nullable"], Value::Bool(true));
+        let rejected = translated_beside(
+            &document("{oneOf: [{$ref: 'old.yaml#/components/schemas/Coded'}, {type: 'null'}]}"),
+            &legacy,
+        );
+        assert!(
+            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
+            "a 3.0 `$ref` ignores the `enum` beside it: {rejected:?}"
         );
         let value = translated(&document(
             "{oneOf: [{$ref: '#/components/schemas/Name'}, {type: 'null'}]}",
