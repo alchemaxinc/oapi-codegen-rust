@@ -117,6 +117,9 @@ const ALONE: [&str; 15] = [
     "required",
 ];
 
+/// 2^53, from which on a float no longer holds every integer.
+const EXACT_FLOAT: f64 = 9_007_199_254_740_992.0;
+
 /// The keys of [`DESCRIPTIONS`] that only document: where two schemas that
 /// apply to one value both write one, either reads as well as the other.
 const DOCUMENTATION: [&str; 4] = ["description", "title", "example", "externalDocs"];
@@ -359,7 +362,13 @@ impl Translation<'_> {
         // that its own translation already settled.
         exclude_null(mapping);
         self.null_members(path, mapping, replaced);
-        exclusive_bounds(mapping);
+        for inexact in exclusive_bounds(mapping) {
+            self.reject(
+                &pointer(path, inexact),
+                "an integer past a bound written with a fraction at or past 2^53 has no exact next integer, since the number read is rounded to a float",
+                format!("Write the bound as an integer, such as `{inexact}: 9007199254740993`, which is read exactly."),
+            );
+        }
         content(mapping);
         if wrapped {
             self.extend_reference(path, mapping);
@@ -1139,7 +1148,12 @@ fn is_null_member(member: &Value) -> bool {
 /// An inclusive bound at the same value is the looser of the two. An integer
 /// past a bound that is not an integer is at least the next integer, which is
 /// an inclusive bound the generator reads as an integer.
-fn exclusive_bounds(mapping: &mut Mapping) {
+///
+/// Report the bounds of an integer written with a fraction at or past 2^53.
+/// Parsing rounded such a bound to a float that holds no fraction, so which
+/// integer comes next is not known.
+fn exclusive_bounds(mapping: &mut Mapping) -> Vec<&'static str> {
+    let mut inexact = Vec::new();
     let integer = mapping.get("type").and_then(Value::as_str) == Some("integer");
     for (exclusive, inclusive, tighter) in [
         ("exclusiveMinimum", "minimum", Ordering::Greater),
@@ -1149,17 +1163,18 @@ fn exclusive_bounds(mapping: &mut Mapping) {
             continue;
         };
         if integer && !bound.is_i64() && !bound.is_u64() {
-            // The floor and the ceiling of a float are integers it holds
-            // exactly, and the step to the next integer is taken on that
-            // integer: past 2^53 a float no longer holds every integer. A
-            // bound past the range of an `i64` stays as written.
-            let next = bound.as_f64().and_then(|bound| {
-                let edge = if tighter == Ordering::Greater {
-                    bound.floor()
-                } else {
-                    bound.ceil()
-                };
-                let edge = format!("{edge:.0}").parse::<i64>().ok()?;
+            let Some(bound) = bound.as_f64().filter(|bound| return bound.abs() < EXACT_FLOAT) else {
+                inexact.push(exclusive);
+                continue;
+            };
+            // Below 2^53 a float holds every integer, so its floor and its
+            // ceiling are exact, and so is the step from them.
+            let edge = if tighter == Ordering::Greater {
+                bound.floor()
+            } else {
+                bound.ceil()
+            };
+            let next = format!("{edge:.0}").parse::<i64>().ok().and_then(|edge| {
                 return if tighter == Ordering::Greater {
                     edge.checked_add(1)
                 } else {
@@ -1188,6 +1203,7 @@ fn exclusive_bounds(mapping: &mut Mapping) {
             mapping.insert(Value::from(exclusive), Value::Bool(true));
         }
     }
+    return inexact;
 }
 
 /// Compare two YAML numbers, exactly when both are integers.
@@ -1569,28 +1585,24 @@ mod tests {
             ),
             ("{oneOf: [{enum: [a, null]}, {type: 'null'}]}", "{enum: [a]}"),
             (
-                "{type: integer, exclusiveMinimum: 9007199254740992.0}",
-                "{type: integer, minimum: 9007199254740993}",
+                "{type: integer, exclusiveMinimum: 9007199254740991.0}",
+                "{type: integer, minimum: 9007199254740992}",
             ),
             (
-                "{type: integer, exclusiveMinimum: 9007199254740994.0}",
-                "{type: integer, minimum: 9007199254740995}",
+                "{type: integer, exclusiveMaximum: -9007199254740991.0}",
+                "{type: integer, maximum: -9007199254740992}",
             ),
             (
-                "{type: integer, exclusiveMaximum: 9007199254740994.0}",
-                "{type: integer, maximum: 9007199254740993}",
-            ),
-            (
-                "{type: integer, exclusiveMinimum: 1152921504606846976.0}",
-                "{type: integer, minimum: 1152921504606846977}",
+                "{type: integer, exclusiveMinimum: 4503599627370495.5}",
+                "{type: integer, minimum: 4503599627370496}",
             ),
             (
                 "{type: integer, exclusiveMaximum: -0.5}",
                 "{type: integer, maximum: -1}",
             ),
             (
-                "{type: integer, exclusiveMinimum: 1.0e19}",
-                "{type: integer, exclusiveMinimum: true, minimum: 1.0e19}",
+                "{type: integer, exclusiveMinimum: 9007199254740993}",
+                "{type: integer, exclusiveMinimum: true, minimum: 9007199254740993}",
             ),
         ] {
             assert_eq!(schema(written).expect(written), yaml(expected), "{written}");
@@ -1608,6 +1620,19 @@ mod tests {
             ("{type: string, nullable: true}", "/components/schemas/S/nullable"),
             (
                 "{type: integer, minimum: 0, exclusiveMinimum: true}",
+                "/components/schemas/S/exclusiveMinimum",
+            ),
+            // Parsing rounds these to a float that holds no fraction.
+            (
+                "{type: integer, exclusiveMinimum: 9007199254740993.0}",
+                "/components/schemas/S/exclusiveMinimum",
+            ),
+            (
+                "{type: integer, exclusiveMaximum: 9007199254740992.0}",
+                "/components/schemas/S/exclusiveMaximum",
+            ),
+            (
+                "{type: integer, exclusiveMinimum: 1.0e19}",
                 "/components/schemas/S/exclusiveMinimum",
             ),
             ("{const: a, enum: [a, b]}", "/components/schemas/S/const"),

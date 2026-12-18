@@ -318,7 +318,9 @@ access from its own schema. A `contentMediaType` of JSON says
 the value is JSON in any form, so such a schema stays untyped. A `contentSchema`
 describes the content once decoded, and changes nothing. An integer past a bound
 that is not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as
-an inclusive bound, counted exactly past 2^53.
+an inclusive bound. Such a bound at or past 2^53 is an error: parsing rounds it
+to a float with no fraction, so the next integer is not known. A bound written as
+an integer is read exactly.
 
 A 3.1 document therefore generates the code its 3.0 spelling generates, byte for
 byte. Parity fixtures pin this: each rewrites a 3.0 fixture in 3.1, and a test
