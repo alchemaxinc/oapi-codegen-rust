@@ -299,7 +299,10 @@ of an `anyOf`, exactly one member of a `oneOf`, and a `not` that keeps `null` ou
 A union reads its members and the keywords beside it as the document writes them.
 A `$ref` is followed into the document it names, as written, and a `$ref` that
 names itself, or a chain longer than the loader follows, reads as one that keeps
-`null` out. A union admits `null` only when
+`null` out. A `$ref` in a 3.0 document reads only the schema it names, since 3.0
+ignores the keys beside it. A list of types with `null` makes the schema nullable
+only when the rest of the schema lets `null` through too, and a custom type that
+reads several types stays nullable. A union admits `null` only when
 the keywords beside it let `null` through, and a `oneOf` in which two members
 admit `null` keeps it out. A union that keeps `null` out drops it from the schema
 that holds it and from each member's `nullable` and `enum`, and from the names `x-enum-varnames` and
