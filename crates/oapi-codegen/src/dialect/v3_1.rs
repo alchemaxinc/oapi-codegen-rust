@@ -96,6 +96,27 @@ const DESCRIPTIONS: [&str; 7] = [
     "externalDocs",
 ];
 
+/// The schema keys that each check the value alone: none reads the keys
+/// beside it, and none is read by them. The member of a union may join a
+/// schema that writes these, so long as the two write none of them both.
+const ALONE: [&str; 15] = [
+    "format",
+    "maxLength",
+    "minLength",
+    "pattern",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "maxItems",
+    "minItems",
+    "uniqueItems",
+    "maxProperties",
+    "minProperties",
+    "required",
+];
+
 /// The keys of [`DESCRIPTIONS`] that only document: where two schemas that
 /// apply to one value both write one, either reads as well as the other.
 const DOCUMENTATION: [&str; 4] = ["description", "title", "example", "externalDocs"];
@@ -131,6 +152,7 @@ pub(crate) fn translate(document: &str, value: &mut Value, documents: &dyn Docum
             known: HashMap::new(),
             resolving: HashSet::new(),
             cut: false,
+            deep: false,
             legacy: HashMap::new(),
         },
     };
@@ -170,6 +192,24 @@ impl Translation<'_> {
             reason: reason.into(),
             hint: hint.into(),
         });
+    }
+
+    /// Reject the schema at `path` when a chain of `$ref`s too long to follow
+    /// cut short whether `null` validates against it, and report whether it
+    /// did.
+    fn too_deep(&mut self, path: &str) -> bool {
+        if !std::mem::take(&mut self.nulls.deep) {
+            return false;
+        }
+        self.reject(
+            path,
+            format!(
+                "whether `null` validates here depends on a chain of more than {} `$ref`s, which the translation does not follow",
+                crate::loader::MAX_REF_DEPTH
+            ),
+            "Shorten the chain of `$ref`s, or write the `null` this schema admits beside it.",
+        );
+        return true;
     }
 
     /// Read what a schema says about the nodes inside it, before the walk
@@ -385,6 +425,9 @@ impl Translation<'_> {
         let written = Rc::clone(&self.nulls.written);
         let nullable = names.iter().any(|name| return name == NULL)
             && resolve(&written, path).is_none_or(|schema| return self.nulls.admits("", schema));
+        if self.too_deep(&pointer(path, "type")) {
+            return;
+        }
         let mut others: Vec<String> = Vec::new();
         for name in names {
             if name != NULL && !others.contains(&name) {
@@ -480,6 +523,9 @@ impl Translation<'_> {
                 Some(written) => self.nulls.admits_beside("", written, key),
                 None => self.nulls.admits_beside("", mapping, key),
             };
+            if self.too_deep(&union) {
+                continue;
+            }
             let admits_null = (key == "anyOf" || nulls == 1) && passes;
             if admits_null {
                 mapping.insert(Value::from("nullable"), Value::Bool(true));
@@ -544,6 +590,9 @@ impl Translation<'_> {
             return true;
         }
         let unexcluded = members.iter().any(|member| return self.nulls.admits("", member));
+        if self.too_deep(union) {
+            return true;
+        }
         if passes && unexcluded {
             self.reject(
                 union,
@@ -588,8 +637,9 @@ impl Translation<'_> {
     /// Put the one member left of a nullable union, written at `written`, in
     /// the place of the union `key`.
     ///
-    /// When everything else the schema says only documents the value, the
-    /// member's keywords join the schema, as `type: [T, "null"]` reads. Else
+    /// When everything else the schema says only documents the value, or
+    /// checks it on its own as a `maxLength` does, the member's keywords join
+    /// the schema, as `type: [T, "null"]` reads. Else
     /// the member is the one member of an `allOf`, or gives its own members
     /// when it is an `allOf` and nothing else, as 3.0 writes a nullable
     /// composition.
@@ -604,7 +654,7 @@ impl Translation<'_> {
             return !member.contains_key("$ref")
                 && mapping
                     .keys()
-                    .all(|key| return key.as_str() == Some("nullable") || describes(key))
+                    .all(|key| return key.as_str() == Some("nullable") || describes(key) || alone(key))
                 && member.keys().all(|key| {
                     // The union decides `nullable`, so the member's never
                     // joins. A key both write must only document, so that the
@@ -786,6 +836,10 @@ struct Nulls<'a> {
     /// cycle or a chain too long. What it found then depends on the path that
     /// reached it, so it is not kept in `known`.
     cut: bool,
+    /// Whether a chain of `$ref`s longer than the loader follows cut a
+    /// resolution short since the translation last asked. What `null` does
+    /// then is not known, and the translation rejects the schema that asked.
+    deep: bool,
     /// Whether each document a `$ref` named is an OpenAPI 3.0 document, in
     /// which a `$ref` replaces the keys beside it.
     legacy: HashMap<String, bool>,
@@ -860,10 +914,10 @@ impl Nulls<'_> {
     }
 
     /// Whether `null` validates against the schema `target` names, a `$ref`
-    /// written in `file`. A schema that cannot be found, that names itself
-    /// before it says anything else, or that a chain of `$ref`s longer than
-    /// the loader follows names, reads as one that keeps `null` out; the
-    /// loader reports a `$ref` it cannot resolve.
+    /// written in `file`. A schema that cannot be found, or that names itself
+    /// before it says anything else, reads as one that keeps `null` out; the
+    /// loader reports a `$ref` it cannot resolve. A chain of `$ref`s longer
+    /// than the loader follows ends there and sets `deep`.
     fn reference(&mut self, file: &str, target: &str) -> bool {
         let (named, fragment) = target.split_once('#').unwrap_or((target, ""));
         let file = if named.is_empty() { file } else { named };
@@ -871,9 +925,12 @@ impl Nulls<'_> {
         if let Some(admits) = self.known.get(&key) {
             return *admits;
         }
-        // A chain of `$ref`s longer than the loader follows ends here too;
-        // the loader reports it.
-        if self.resolving.len() >= crate::loader::MAX_REF_DEPTH || !self.resolving.insert(key.clone()) {
+        if self.resolving.len() >= crate::loader::MAX_REF_DEPTH {
+            self.deep = true;
+            self.cut = true;
+            return false;
+        }
+        if !self.resolving.insert(key.clone()) {
             self.cut = true;
             return false;
         }
@@ -996,6 +1053,11 @@ fn describes(key: &Value) -> bool {
         || documents_only(key);
 }
 
+/// Whether a key is one of [`ALONE`], which checks the value on its own.
+fn alone(key: &Value) -> bool {
+    return key.as_str().is_some_and(|key| return ALONE.contains(&key));
+}
+
 /// Whether a key only documents the value, so that one schema's may stand
 /// for another's.
 fn documents(key: &Value) -> bool {
@@ -1087,20 +1149,22 @@ fn exclusive_bounds(mapping: &mut Mapping) {
             continue;
         };
         if integer && !bound.is_i64() && !bound.is_u64() {
-            // Past 2^53 a float no longer holds every integer, and the next
-            // one may round back onto the bound. Such a bound stays as written.
+            // The floor and the ceiling of a float are integers it holds
+            // exactly, and the step to the next integer is taken on that
+            // integer: past 2^53 a float no longer holds every integer. A
+            // bound past the range of an `i64` stays as written.
             let next = bound.as_f64().and_then(|bound| {
-                let next = if tighter == Ordering::Greater {
-                    bound.floor() + 1.0_f64
+                let edge = if tighter == Ordering::Greater {
+                    bound.floor()
                 } else {
-                    bound.ceil() - 1.0_f64
+                    bound.ceil()
                 };
-                let moved = if tighter == Ordering::Greater {
-                    next > bound
+                let edge = format!("{edge:.0}").parse::<i64>().ok()?;
+                return if tighter == Ordering::Greater {
+                    edge.checked_add(1)
                 } else {
-                    next < bound
+                    edge.checked_sub(1)
                 };
-                return moved.then(|| return next.to_string().parse::<i64>().ok()).flatten();
             });
             if let Some(next) = next.map(serde_yaml::Number::from) {
                 let inclusive_holds = mapping.get(inclusive).is_some_and(|other| {
@@ -1329,10 +1393,27 @@ mod tests {
                 "{type: string}",
             ),
             // The one member left of a nullable union takes its place when
-            // nothing beside the union says more than documentation.
+            // nothing beside the union says more than documentation, or than
+            // a keyword that checks the value on its own.
             (
                 "{anyOf: [{type: string}, {type: 'null'}]}",
                 "{type: string, nullable: true}",
+            ),
+            (
+                "{anyOf: [{type: string}, {type: 'null'}], maxLength: 5}",
+                "{maxLength: 5, nullable: true, type: string}",
+            ),
+            (
+                "{oneOf: [{type: integer}, {type: 'null'}], exclusiveMinimum: 1.5}",
+                "{nullable: true, type: integer, minimum: 2}",
+            ),
+            (
+                "{anyOf: [{type: string, maxLength: 3}, {type: 'null'}], maxLength: 5}",
+                "{maxLength: 5, nullable: true, allOf: [{type: string, maxLength: 3}]}",
+            ),
+            (
+                "{anyOf: [{type: object, additionalProperties: false}, {type: 'null'}], properties: {a: {type: string}}}",
+                "{properties: {a: {type: string}}, nullable: true, allOf: [{type: object, additionalProperties: false}]}",
             ),
             (
                 "{description: d, anyOf: [{type: integer, minimum: 1, description: n}, {type: 'null'}]}",
@@ -1489,7 +1570,27 @@ mod tests {
             ("{oneOf: [{enum: [a, null]}, {type: 'null'}]}", "{enum: [a]}"),
             (
                 "{type: integer, exclusiveMinimum: 9007199254740992.0}",
-                "{type: integer, exclusiveMinimum: true, minimum: 9007199254740992.0}",
+                "{type: integer, minimum: 9007199254740993}",
+            ),
+            (
+                "{type: integer, exclusiveMinimum: 9007199254740994.0}",
+                "{type: integer, minimum: 9007199254740995}",
+            ),
+            (
+                "{type: integer, exclusiveMaximum: 9007199254740994.0}",
+                "{type: integer, maximum: 9007199254740993}",
+            ),
+            (
+                "{type: integer, exclusiveMinimum: 1152921504606846976.0}",
+                "{type: integer, minimum: 1152921504606846977}",
+            ),
+            (
+                "{type: integer, exclusiveMaximum: -0.5}",
+                "{type: integer, maximum: -1}",
+            ),
+            (
+                "{type: integer, exclusiveMinimum: 1.0e19}",
+                "{type: integer, exclusiveMinimum: true, minimum: 1.0e19}",
             ),
         ] {
             assert_eq!(schema(written).expect(written), yaml(expected), "{written}");
@@ -1663,8 +1764,8 @@ mod tests {
         assert_eq!(value, yaml("{$ref: '#/components/schemas/T', allOf: {}}"));
     }
 
-    /// A chain of `$ref`s longer than the loader follows reads as one that
-    /// keeps `null` out, so the translation ends.
+    /// A union whose nullability rests on a chain of `$ref`s longer than the
+    /// loader follows is rejected, and the translation ends.
     #[test]
     fn a_long_chain_of_references_ends() {
         let length = crate::loader::MAX_REF_DEPTH.saturating_mul(4);
@@ -1677,12 +1778,16 @@ mod tests {
         }
         document.push_str(&format!("    A{length}: {{type: [string, 'null']}}\n"));
         document.push_str("    S: {oneOf: [{$ref: '#/components/schemas/A0'}, {type: 'null'}]}\n");
-        let value = translated(&document).expect("translate");
-        assert_eq!(value["components"]["schemas"]["S"]["nullable"], Value::Bool(true));
+        let rejected = translated(&document);
+        assert!(
+            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/S/oneOf"),
+            "{rejected:?}"
+        );
     }
 
     /// A `$ref` read as cut short by the chain that reached it is read again
-    /// from where a later union names it.
+    /// from where a later union names it. The union the long chain reached
+    /// is rejected, since a member past its end may admit `null`.
     #[test]
     fn a_reference_cut_short_is_not_remembered() {
         let length = crate::loader::MAX_REF_DEPTH.saturating_add(4);
@@ -1699,11 +1804,19 @@ mod tests {
         document.push_str(&format!(
             "    T: {{oneOf: [{{$ref: '#/components/schemas/A{deep}'}}, {{type: 'null'}}]}}\n"
         ));
-        let rejected = translated(&document);
-        assert!(
-            matches!(rejected, Err(Error::UnsupportedConstruct { ref path, .. }) if path == "/components/schemas/T/oneOf"),
-            "{rejected:?}"
-        );
+        let paths: Vec<String> = match translated(&document) {
+            Err(Error::Validation { problems }) => problems
+                .iter()
+                .filter_map(|problem| {
+                    return match problem {
+                        Error::UnsupportedConstruct { path, .. } => Some(path.clone()),
+                        _ => None,
+                    };
+                })
+                .collect(),
+            other => panic!("expected two problems, got {other:?}"),
+        };
+        assert_eq!(paths, ["/components/schemas/S/oneOf", "/components/schemas/T/oneOf"]);
     }
 
     /// The keys beside a `$ref` to a parameter, a body, or a response are

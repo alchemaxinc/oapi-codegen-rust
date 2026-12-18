@@ -298,8 +298,8 @@ that holds `null`, the schema a `$ref` names, each member of an `allOf`, a membe
 of an `anyOf`, exactly one member of a `oneOf`, and a `not` that keeps `null` out.
 A union reads its members and the keywords beside it as the document writes them.
 A `$ref` is followed into the document it names, as written, and a `$ref` that
-names itself, or a chain longer than the loader follows, reads as one that keeps
-`null` out. A `$ref` in a 3.0 document reads only the schema it names, since 3.0
+names itself reads as one that keeps `null` out. A schema whose nullability rests
+on a chain of `$ref`s longer than the loader follows is an error. A `$ref` in a 3.0 document reads only the schema it names, since 3.0
 ignores the keys beside it. A list of types with `null` makes the schema nullable
 only when the rest of the schema lets `null` through too, and a custom type that
 reads several types stays nullable. A union admits `null` only when
@@ -310,14 +310,15 @@ that holds it and from each member's `nullable` and `enum`, and from the names `
 in a way the translation cannot take back, such as an untyped member, is an
 error.
 The one member left of a nullable union takes the union's place when the schema
-says nothing else that constrains the value. It joins an `allOf` beside the union,
+says nothing else that constrains the value, or only keywords that each check the
+value on their own, such as `maxLength`, and that the member does not write too. It joins an `allOf` beside the union,
 and is otherwise the one member of an `allOf`. A member in an `allOf` gives its
 `readOnly: true` or `writeOnly: true` to the schema too, since a field reads its
 access from its own schema. A `contentMediaType` of JSON says
 the value is JSON in any form, so such a schema stays untyped. A `contentSchema`
 describes the content once decoded, and changes nothing. An integer past a bound
 that is not an integer, such as `exclusiveMinimum: 0.5`, takes the next integer as
-an inclusive bound.
+an inclusive bound, counted exactly past 2^53.
 
 A 3.1 document therefore generates the code its 3.0 spelling generates, byte for
 byte. Parity fixtures pin this: each rewrites a 3.0 fixture in 3.1, and a test
