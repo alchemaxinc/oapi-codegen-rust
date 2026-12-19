@@ -1,6 +1,7 @@
-openapi: "3.0.3"
+openapi: "3.1.0"
 info:
   title: Bookstore API
+  summary: A small bookstore catalog with reviews and cover uploads.
   description: >-
     A small, multi-file OpenAPI spec used to demonstrate generating an idiomatic
     Rust project with oapi-codegen-rust: per-schema model modules plus an axum
@@ -135,8 +136,7 @@ paths:
                 - filename
               properties:
                 image:
-                  type: string
-                  format: binary
+                  contentMediaType: application/octet-stream
                   description: The raw cover-image bytes.
                 filename:
                   type: string

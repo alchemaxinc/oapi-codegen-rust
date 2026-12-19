@@ -1,0 +1,10 @@
+openapi: 3.1.0
+info:
+  title: a false schema, which admits no value
+  version: "1.0.0"
+components:
+  schemas:
+    Widget:
+      type: object
+      properties:
+        never: false

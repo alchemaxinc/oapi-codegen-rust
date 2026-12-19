@@ -707,6 +707,8 @@ mod generated {
     pub mod integer_enum;
     #[path = "multi_spec_compose.rs"]
     pub mod multi_spec_compose;
+    #[path = "oas31_schema_keywords.rs"]
+    pub mod oas31_schema_keywords;
     #[path = "server_auth.rs"]
     pub mod server_auth;
     #[path = "server_xfile_refs.rs"]

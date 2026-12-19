@@ -1,15 +1,24 @@
-//! OpenAPI 3.0 object keys and diagnostics before typed deserialization.
+//! OpenAPI object keys and diagnostics before typed deserialization.
+//!
+//! The inspection reads a document in its OpenAPI 3.0 form, after
+//! [`crate::dialect`] has translated it, and checks each key against its row
+//! in [`crate::catalogue`] for the version the document declares.
 
 use serde_yaml::Value;
 
+use crate::catalogue::Context;
+use crate::catalogue::Handling;
+use crate::catalogue::MAX_DEPTH;
+use crate::catalogue::Traversal;
 use crate::diagnostic::Warning;
 use crate::diagnostic::pointer;
 use crate::diagnostic::report_warnings;
+use crate::dialect::Dialect;
+use crate::dialect::Moves;
 use crate::error::Error;
 use crate::error::Result;
 use crate::lower::validate::Diagnostics;
 
-const MAX_DEPTH: usize = 128;
 /// The schemas that the lowering reads by type, found from what the run
 /// lowers: the parameters, request bodies, and responses of each operation the
 /// run keeps, and, in a referenced document, every component parameter,
@@ -516,337 +525,6 @@ const CONSTRAINT_KEYS: &[&str] = &[
     "minProperties",
 ];
 
-macro_rules! catalogue {
-    ($context:expr; $($pattern:pat => $fields:expr),* $(,)?) => {
-        match $context {
-            $($pattern => const { $fields },)*
-        }
-    };
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Context {
-    Document,
-    Info,
-    Contact,
-    License,
-    Server,
-    ServerVariable,
-    Paths,
-    PathItem,
-    Operation,
-    Components,
-    Schema,
-    PropertySchema,
-    Parameter,
-    Header,
-    RequestBody,
-    Responses,
-    Response,
-    MediaType,
-    Encoding,
-    Example,
-    Link,
-    Callback,
-    SecurityScheme,
-    OAuthFlows,
-    OAuthFlow,
-    ExternalDocs,
-    Tag,
-    Discriminator,
-    Xml,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Traversal {
-    Literal,
-    SchemaOrBool,
-    Object(Context),
-    Map(Context),
-    Array(Context),
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Handling {
-    Read,
-    Annotation,
-    Unsupported(&'static str),
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Field {
-    name: &'static str,
-    traversal: Traversal,
-    handling: Handling,
-}
-
-const fn read(name: &'static str, traversal: Traversal) -> Field {
-    return Field {
-        name,
-        traversal,
-        handling: Handling::Read,
-    };
-}
-
-const fn annotation(name: &'static str, traversal: Traversal) -> Field {
-    return Field {
-        name,
-        traversal,
-        handling: Handling::Annotation,
-    };
-}
-
-const fn unsupported(name: &'static str, traversal: Traversal, reason: &'static str) -> Field {
-    return Field {
-        name,
-        traversal,
-        handling: Handling::Unsupported(reason),
-    };
-}
-
-fn fields(context: Context) -> &'static [Field] {
-    use Context::*;
-    use Traversal::*;
-
-    return catalogue! { context;
-        Document => &[
-            read("openapi", Literal),
-            annotation("info", Object(Info)),
-            read("servers", Array(Server)),
-            read("paths", Object(Paths)),
-            read("components", Object(Components)),
-            read("security", Literal),
-            annotation("tags", Array(Tag)),
-            annotation("externalDocs", Object(ExternalDocs)),
-        ],
-        Info => &[
-            annotation("title", Literal),
-            annotation("description", Literal),
-            annotation("termsOfService", Literal),
-            annotation("contact", Object(Contact)),
-            annotation("license", Object(License)),
-            annotation("version", Literal),
-        ],
-        Contact => &[
-            annotation("name", Literal),
-            annotation("url", Literal),
-            annotation("email", Literal),
-        ],
-        License => &[annotation("name", Literal), annotation("url", Literal)],
-        Server => &[
-            read("url", Literal),
-            read("description", Literal),
-            read("variables", Map(ServerVariable)),
-        ],
-        ServerVariable => &[
-            read("enum", Literal),
-            read("default", Literal),
-            read("description", Literal),
-        ],
-        PathItem => &[
-            annotation("summary", Literal),
-            annotation("description", Literal),
-            read("get", Object(Operation)),
-            read("put", Object(Operation)),
-            read("post", Object(Operation)),
-            read("delete", Object(Operation)),
-            read("options", Object(Operation)),
-            read("head", Object(Operation)),
-            read("patch", Object(Operation)),
-            read("trace", Object(Operation)),
-            unsupported("servers", Array(Server), "path-level server overrides are not implemented"),
-            read("parameters", Array(Parameter)),
-        ],
-        Operation => &[
-            read("tags", Literal),
-            read("summary", Literal),
-            read("description", Literal),
-            annotation("externalDocs", Object(ExternalDocs)),
-            read("operationId", Literal),
-            read("parameters", Array(Parameter)),
-            read("requestBody", Object(RequestBody)),
-            read("responses", Object(Responses)),
-            unsupported("callbacks", Map(Callback), "callback operations are not generated"),
-            unsupported("deprecated", Literal, "operation deprecation is not emitted"),
-            read("security", Literal),
-            unsupported("servers", Array(Server), "operation-level server overrides are not implemented"),
-        ],
-        Components => &[
-            read("schemas", Map(Schema)),
-            read("responses", Map(Response)),
-            read("parameters", Map(Parameter)),
-            annotation("examples", Map(Example)),
-            read("requestBodies", Map(RequestBody)),
-            read("headers", Map(Header)),
-            read("securitySchemes", Map(SecurityScheme)),
-            unsupported("links", Map(Link), "response links are not generated"),
-            unsupported("callbacks", Map(Callback), "callback operations are not generated"),
-        ],
-        Schema | PropertySchema => &[
-            annotation("title", Literal),
-            read("multipleOf", Literal),
-            read("maximum", Literal),
-            read("exclusiveMaximum", Literal),
-            read("minimum", Literal),
-            read("exclusiveMinimum", Literal),
-            read("maxLength", Literal),
-            read("minLength", Literal),
-            read("pattern", Literal),
-            read("maxItems", Literal),
-            read("minItems", Literal),
-            read("uniqueItems", Literal),
-            read("maxProperties", Literal),
-            read("minProperties", Literal),
-            read("required", Literal),
-            read("enum", Literal),
-            read("type", Literal),
-            read("allOf", Array(Schema)),
-            read("oneOf", Array(Schema)),
-            read("anyOf", Array(Schema)),
-            read("not", Object(Schema)),
-            read("items", Object(Schema)),
-            read("properties", Map(PropertySchema)),
-            read("additionalProperties", SchemaOrBool),
-            read("description", Literal),
-            read("format", Literal),
-            read("default", Literal),
-            read("nullable", Literal),
-            read("discriminator", Object(Discriminator)),
-            read("readOnly", Literal),
-            read("writeOnly", Literal),
-            unsupported("xml", Object(Xml), "XML serialization is not implemented"),
-            annotation("externalDocs", Object(ExternalDocs)),
-            annotation("example", Literal),
-            read("deprecated", Literal),
-        ],
-        Parameter => &[
-            read("name", Literal),
-            read("in", Literal),
-            read("description", Literal),
-            read("required", Literal),
-            unsupported("deprecated", Literal, "parameter deprecation is not emitted"),
-            unsupported("allowEmptyValue", Literal, "allowEmptyValue is not implemented"),
-            read("style", Literal),
-            read("explode", Literal),
-            unsupported("allowReserved", Literal, "allowReserved is not implemented"),
-            read("schema", Object(Schema)),
-            annotation("example", Literal),
-            annotation("examples", Map(Example)),
-            read("content", Map(MediaType)),
-        ],
-        Header => &[
-            read("description", Literal),
-            read("required", Literal),
-            unsupported("deprecated", Literal, "header deprecation is not emitted"),
-            unsupported("allowEmptyValue", Literal, "header allowEmptyValue is not implemented"),
-            unsupported("allowReserved", Literal, "header allowReserved is not implemented"),
-            unsupported("style", Literal, "response-header serialization styles are not implemented"),
-            unsupported("explode", Literal, "response-header explode is not implemented"),
-            read("schema", Object(Schema)),
-            annotation("example", Literal),
-            annotation("examples", Map(Example)),
-            read("content", Map(MediaType)),
-        ],
-        RequestBody => &[
-            annotation("description", Literal),
-            read("content", Map(MediaType)),
-            read("required", Literal),
-        ],
-        Response => &[
-            read("description", Literal),
-            read("headers", Map(Header)),
-            read("content", Map(MediaType)),
-            unsupported("links", Map(Link), "response links are not generated"),
-        ],
-        MediaType => &[
-            read("schema", Object(Schema)),
-            annotation("example", Literal),
-            annotation("examples", Map(Example)),
-            unsupported("encoding", Map(Encoding), "per-property body encoding is not implemented"),
-        ],
-        Encoding => &[
-            read("contentType", Literal),
-            read("headers", Map(Header)),
-            read("style", Literal),
-            read("explode", Literal),
-            read("allowReserved", Literal),
-        ],
-        Example => &[
-            annotation("summary", Literal),
-            annotation("description", Literal),
-            annotation("value", Literal),
-            annotation("externalValue", Literal),
-        ],
-        Link => &[
-            read("operationRef", Literal),
-            read("operationId", Literal),
-            read("parameters", Literal),
-            read("requestBody", Literal),
-            annotation("description", Literal),
-            read("server", Object(Server)),
-        ],
-        SecurityScheme => &[
-            read("type", Literal),
-            read("description", Literal),
-            read("name", Literal),
-            read("in", Literal),
-            read("scheme", Literal),
-            annotation("bearerFormat", Literal),
-            read("flows", Object(OAuthFlows)),
-            read("openIdConnectUrl", Literal),
-        ],
-        OAuthFlows => &[
-            read("implicit", Object(OAuthFlow)),
-            read("password", Object(OAuthFlow)),
-            read("clientCredentials", Object(OAuthFlow)),
-            read("authorizationCode", Object(OAuthFlow)),
-        ],
-        OAuthFlow => &[
-            read("authorizationUrl", Literal),
-            read("tokenUrl", Literal),
-            read("refreshUrl", Literal),
-            read("scopes", Literal),
-        ],
-        ExternalDocs => &[annotation("description", Literal), annotation("url", Literal)],
-        Tag => &[
-            annotation("name", Literal),
-            annotation("description", Literal),
-            annotation("externalDocs", Object(ExternalDocs)),
-        ],
-        Discriminator => &[
-            unsupported("propertyName", Literal, "discriminator dispatch uses shapes rather than this property"),
-            read("mapping", Literal),
-        ],
-        Xml => &[
-            annotation("name", Literal),
-            annotation("namespace", Literal),
-            annotation("prefix", Literal),
-            annotation("attribute", Literal),
-            annotation("wrapped", Literal),
-        ],
-        Paths | Responses | Callback => &[],
-    };
-}
-
-impl Context {
-    fn references(self) -> bool {
-        return matches!(
-            self,
-            Self::Schema
-                | Self::PropertySchema
-                | Self::PathItem
-                | Self::Parameter
-                | Self::Header
-                | Self::RequestBody
-                | Self::Response
-                | Self::Example
-                | Self::Link
-                | Self::SecurityScheme
-                | Self::Callback
-        );
-    }
-}
-
 /// What a run generates and keeps, as far as the inspection needs to know.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Run {
@@ -870,6 +548,11 @@ pub(crate) struct Run {
 
 struct Sweep<'a> {
     document: &'a str,
+    /// The version the document declares. It decides which keys exist.
+    dialect: Dialect,
+    /// Where the translation moved the nodes the document wrote. Every
+    /// problem and warning names the pointer the document wrote.
+    moves: &'a Moves,
     /// The components of other documents the kept operations reach.
     external: Vec<(String, String)>,
     warnings: Vec<Warning>,
@@ -902,8 +585,15 @@ struct Sweep<'a> {
 /// query parameter's constraints are checked.
 ///
 /// The paths this returns are for [`wrap_described_refs`].
-pub(crate) fn check(document: &str, value: &Value, run: &Run, lookup: &dyn Lookup) -> Result<Inspected> {
-    let sweep = inspect(document, value, run, lookup);
+pub(crate) fn check(
+    document: &str,
+    dialect: Dialect,
+    moves: &Moves,
+    value: &Value,
+    run: &Run,
+    lookup: &dyn Lookup,
+) -> Result<Inspected> {
+    let sweep = inspect(document, dialect, moves, value, run, lookup);
     report_warnings(document, &sweep.warnings);
     sweep.problems.into_result()?;
     return Ok(Inspected {
@@ -975,10 +665,19 @@ fn node_at<'a>(value: &'a mut Value, path: &str) -> Option<&'a mut Value> {
     return Some(node);
 }
 
-fn inspect<'a>(document: &'a str, value: &Value, run: &'a Run, lookup: &dyn Lookup) -> Sweep<'a> {
+fn inspect<'a>(
+    document: &'a str,
+    dialect: Dialect,
+    moves: &'a Moves,
+    value: &Value,
+    run: &'a Run,
+    lookup: &dyn Lookup,
+) -> Sweep<'a> {
     let by_type = read_by_type(value, run, lookup);
     let mut sweep = Sweep {
         document,
+        dialect,
+        moves,
         external: by_type.external,
         warnings: Vec::new(),
         problems: Diagnostics::new(),
@@ -997,13 +696,13 @@ impl Sweep<'_> {
     fn invalid(&mut self, path: &str, reason: impl Into<String>) {
         self.problems.push(Error::InvalidSpec {
             document: self.document.to_owned(),
-            path: path.to_owned(),
+            path: self.moves.written(path),
             reason: reason.into(),
         });
     }
 
     fn warn(&mut self, path: &str, message: impl Into<String>) {
-        self.warnings.push(Warning::new(path, message));
+        self.warnings.push(Warning::new(self.moves.written(path), message));
     }
 
     fn object(&mut self, value: &Value, context: Context, path: &str, depth: usize) {
@@ -1078,39 +777,63 @@ impl Sweep<'_> {
                 continue;
             }
             if reference && context != Context::PathItem && !(described && key == "description") {
-                self.warn(&at, "siblings of $ref are ignored in OpenAPI 3.0");
+                self.warn(&at, format!("siblings of $ref are ignored in OpenAPI {}", self.dialect));
             }
             if key.starts_with("x-") {
                 self.extension(&key, context, &at);
                 continue;
             }
-            let dynamic = match context {
-                Context::Paths if key.starts_with('/') => Some(Context::PathItem),
-                Context::Responses if response_key(&key) => Some(Context::Response),
-                Context::Callback => Some(Context::PathItem),
-                _ => None,
-            };
-            if let Some(next) = dynamic {
+            if let Some(next) = crate::catalogue::dynamic_child(context, &key) {
                 self.object(child, next, &at, depth + 1);
                 continue;
             }
-            let Some(field) = fields(context).iter().find(|field| return field.name == key) else {
-                self.invalid(&at, format!("unknown OpenAPI 3.0 key `{key}` in {context:?}"));
+            let Some(field) = crate::catalogue::field(context, self.dialect, &key) else {
+                self.unknown_key(&key, context, &at);
                 continue;
             };
             if !reference {
                 // Below a replaced schema no code reads the feature, so a note
                 // that it is not implemented would mislead; the key is still
-                // checked and walked.
-                if let Handling::Unsupported(reason) = field.handling
-                    && child.as_bool() != Some(false)
-                    && !below_replacement
-                {
-                    self.warn(&at, reason);
+                // checked and walked. A `false` flag asks for nothing, and a
+                // `false` schema still constrains the value.
+                let asks_nothing = matches!(field.traversal, Traversal::Literal) && child.as_bool() == Some(false);
+                match field.handling {
+                    Handling::Unsupported(reason) if !asks_nothing && !below_replacement => {
+                        self.warn(&at, reason);
+                    }
+                    // The custom type reads the whole value, so a shape the
+                    // generator cannot represent there generates nothing.
+                    Handling::Rejected(reason) if self.replaced_at.is_none() || self.is_read_by_type(&at) => {
+                        self.problems.push(Error::UnsupportedConstruct {
+                            document: self.document.to_owned(),
+                            path: self.moves.written(&at),
+                            reason: format!("`{key}`: {reason}"),
+                            hint: "Remove the keyword, or give the schema an `x-rust-type` that reads the value."
+                                .to_owned(),
+                        });
+                    }
+                    Handling::Read | Handling::Annotation | Handling::Unsupported(_) | Handling::Rejected(_) => {}
                 }
                 self.value_notes(context, &key, child, &at, below_replacement);
             }
-            self.walk(child, field.traversal, &at, depth + 1);
+            // A schema under a keyword the generator does not read, such as
+            // `contains` or `contentSchema`, generates no type, as one below
+            // an `x-rust-type` does not.
+            let unread = matches!(context, Context::Schema | Context::PropertySchema)
+                && !matches!(field.traversal, Traversal::Literal)
+                && !matches!(field.handling, Handling::Read)
+                && self.replaced_at.is_none();
+            if unread {
+                self.replaced_at = Some(depth);
+            }
+            // The siblings of a Reference Object that is not a schema are
+            // ignored, so nothing below them is read; each still warns.
+            if !(reference && context.ignores_reference_siblings()) {
+                self.walk(child, field.traversal, &at, depth + 1);
+            }
+            if unread {
+                self.replaced_at = None;
+            }
         }
         // The replacing schema's own notes still apply: a constraint written on
         // it reaches no type, and the lowering reports that as an error.
@@ -1123,6 +846,22 @@ impl Sweep<'_> {
         if removed_here {
             self.removed_at = None;
         }
+    }
+
+    /// Report a key that no row of `context` lists for the document's version.
+    ///
+    /// A key a later version defines names that version, because the remedy is
+    /// a different `openapi:` value and not a different spelling.
+    fn unknown_key(&mut self, key: &str, context: Context, path: &str) {
+        let dialect = self.dialect;
+        let reason = match crate::catalogue::later_field(context, dialect, key) {
+            Some(later) => format!(
+                "`{key}` is an OpenAPI {} key in {context:?}, and the document declares OpenAPI {dialect}; declare `openapi: {}.x` to use it",
+                later.since, later.since
+            ),
+            None => format!("unknown OpenAPI {dialect} key `{key}` in {context:?}"),
+        };
+        self.invalid(path, reason);
     }
 
     /// Whether the lowering reads the schema at `path` by type and not through
@@ -1314,7 +1053,7 @@ impl Sweep<'_> {
         {
             self.invalid(
                 &pointer(path, "type"),
-                format!("`{kind}` is not an OpenAPI 3.0 schema type"),
+                format!("`{kind}` is not an OpenAPI {} schema type", self.dialect),
             );
         }
         if context == Context::Schema
@@ -1434,22 +1173,13 @@ fn strip_descriptions(schema: &mut Value) {
     }
 }
 
-fn response_key(key: &str) -> bool {
-    if key == "default" {
-        return true;
-    }
-    let mut bytes = key.bytes();
-    return matches!(bytes.next(), Some(b'1'..=b'5'))
-        && matches!(
-            (bytes.next(), bytes.next(), bytes.next()),
-            (Some(b'0'..=b'9'), Some(b'0'..=b'9'), None) | (Some(b'X'), Some(b'X'), None)
-        );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::OutputOptions;
+
+    /// The moves of a document the inspection reads as it is written.
+    static NO_MOVES: Moves = Moves::new();
 
     fn inspect_yaml(yaml: &str) -> Sweep<'static> {
         return inspect_yaml_for(yaml, true, OutputOptions::default());
@@ -1470,7 +1200,116 @@ mod tests {
 
     fn inspect_yaml_run(yaml: &str, run: Run) -> Sweep<'static> {
         let value = serde_yaml::from_str(yaml).expect("valid YAML");
-        return inspect("spec.yaml", &value, Box::leak(Box::new(run)), &NoLookup);
+        return inspect(
+            "spec.yaml",
+            Dialect::V3_0,
+            &NO_MOVES,
+            &value,
+            Box::leak(Box::new(run)),
+            &NoLookup,
+        );
+    }
+
+    fn inspect_31(yaml: &str) -> Sweep<'static> {
+        let run = Run {
+            operations: true,
+            ..Run::default()
+        };
+        let value = serde_yaml::from_str(yaml).expect("valid YAML");
+        return inspect(
+            "spec.yaml",
+            Dialect::V3_1,
+            &NO_MOVES,
+            &value,
+            Box::leak(Box::new(run)),
+            &NoLookup,
+        );
+    }
+
+    /// A 3.1 keyword the generator does not read is a warning when the type
+    /// stays faithful, and an error when it changes the shape of the value.
+    /// Below a custom type it is neither, since the custom type reads it.
+    #[test]
+    fn a_3_1_keyword_is_a_warning_or_an_error_by_what_it_changes() {
+        let warns = inspect_31(
+            "components: {schemas: {List: {type: array, items: {type: string}, contains: {const: x}, unevaluatedItems: false}}}",
+        );
+        assert!(warns.problems.is_empty(), "{:?}", warns.problems);
+        let warned: Vec<&str> = warns
+            .warnings
+            .iter()
+            .map(|warning| return warning.path.as_str())
+            .collect();
+        assert!(warned.contains(&"/components/schemas/List/contains"), "{warned:?}");
+        assert!(
+            warned.contains(&"/components/schemas/List/unevaluatedItems"),
+            "{warned:?}"
+        );
+
+        let rejects = inspect_31("components: {schemas: {Point: {type: array, prefixItems: [{type: number}]}}}");
+        assert_eq!(rejects.problems.len(), 1);
+
+        let replaced = inspect_31(
+            "components: {schemas: {Point: {type: array, x-rust-type: Point, prefixItems: [{type: number}], contains: {}}}}",
+        );
+        assert!(replaced.problems.is_empty(), "{:?}", replaced.problems);
+
+        // No type is generated below a keyword the generator does not read,
+        // so a construct there is no error, and the keyword still warns.
+        for unread in [
+            "{type: array, contains: {type: array, prefixItems: [{type: string}]}}",
+            "{type: string, contentMediaType: application/json, contentSchema: {type: array, prefixItems: [{type: string}]}}",
+            "{type: string, $defs: {Pair: {type: array, prefixItems: [{type: string}]}}}",
+        ] {
+            let sweep = inspect_31(&format!("components: {{schemas: {{S: {unread}}}}}"));
+            assert!(sweep.problems.is_empty(), "{unread}: {:?}", sweep.problems);
+        }
+        let contains = inspect_31("components: {schemas: {S: {type: array, contains: {prefixItems: [{}]}}}}");
+        assert!(
+            contains
+                .warnings
+                .iter()
+                .any(|warning| return warning.path == "/components/schemas/S/contains"),
+            "{:?}",
+            contains.warnings
+        );
+
+        // The siblings of a Reference Object that is not a schema are
+        // ignored: each warns, and nothing below them is an error.
+        let ignored = inspect_31(
+            "components: {parameters: {P: {$ref: '#/components/parameters/Q', schema: {type: array, prefixItems: [{}]}}}}",
+        );
+        assert!(ignored.problems.is_empty(), "{:?}", ignored.problems);
+        assert!(
+            ignored
+                .warnings
+                .iter()
+                .any(|warning| return warning.path == "/components/parameters/P/schema"),
+            "{:?}",
+            ignored.warnings
+        );
+
+        let annotated = inspect_31("components: {schemas: {S: {type: string, examples: [a], $comment: c}}}");
+        assert!(annotated.problems.is_empty() && annotated.warnings.is_empty());
+    }
+
+    /// A 3.1 key is unknown to a 3.0 document, and the error names 3.1.
+    #[test]
+    fn a_3_1_key_in_a_3_0_document_names_its_version() {
+        let sweep = inspect_yaml("components: {schemas: {S: {type: string, examples: [a]}}}");
+        let messages: Vec<String> = sweep
+            .problems
+            .into_result()
+            .err()
+            .map(|error| return error.to_string())
+            .into_iter()
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| return message.contains("`examples` is an OpenAPI 3.1 key")),
+            "{messages:?}"
+        );
     }
 
     #[test]
@@ -1668,7 +1507,7 @@ security: [{arbitrary: [custom]}]
         ] {
             let mut value: Value = serde_yaml::from_str(&yaml).expect("yaml");
             let run = Run::default();
-            let sweep = inspect("openapi.yaml", &value, &run, &NoLookup);
+            let sweep = inspect("openapi.yaml", Dialect::V3_0, &NO_MOVES, &value, &run, &NoLookup);
             assert!(sweep.problems.is_empty(), "{yaml}");
             let reported: Vec<String> = sweep
                 .warnings
@@ -1724,10 +1563,10 @@ security: [{arbitrary: [custom]}]
     #[test]
     fn response_keys_allow_exact_codes_ranges_and_default() {
         for key in ["100", "200", "599", "2XX", "default"] {
-            assert!(response_key(key), "{key}");
+            assert!(crate::catalogue::response_key(key), "{key}");
         }
         for key in ["20", "2000", "600", "2xx", "20X", "foo"] {
-            assert!(!response_key(key), "{key}");
+            assert!(!crate::catalogue::response_key(key), "{key}");
         }
         let sweep = inspect_yaml("paths: {/widgets: {get: {responses: {200: {description: ok}}}}}");
         assert!(sweep.problems.is_empty());
@@ -2246,7 +2085,14 @@ security: [{arbitrary: [custom]}]
             "paths: {{/a: {{parameters: [{{name: n, in: query, schema: {stamp}}}], get: {{parameters: [{{$ref: 'params.yaml#/components/parameters/N'}}], responses: {{}}}}}}}}"
         );
         let value: Value = serde_yaml::from_str(&external_override).expect("yaml");
-        let with_lookup = inspect("spec.yaml", &value, &operations, &OneParameter);
+        let with_lookup = inspect(
+            "spec.yaml",
+            Dialect::V3_0,
+            &NO_MOVES,
+            &value,
+            &operations,
+            &OneParameter,
+        );
         assert!(
             !with_lookup
                 .warnings
@@ -2255,7 +2101,7 @@ security: [{arbitrary: [custom]}]
             "{:?}",
             with_lookup.warnings
         );
-        let without_lookup = inspect("spec.yaml", &value, &operations, &NoLookup);
+        let without_lookup = inspect("spec.yaml", Dialect::V3_0, &NO_MOVES, &value, &operations, &NoLookup);
         assert!(
             without_lookup
                 .warnings

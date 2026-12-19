@@ -1,0 +1,16 @@
+openapi: 4.0.0
+info:
+  title: a document of a version the generator does not read, holding a construct 3.0 cannot parse
+  version: "1.0.0"
+paths: {}
+components:
+  schemas:
+    Widget:
+      type: object
+      properties:
+        # A type list is not 3.0 syntax. A 3.0 parser rejects it with a message
+        # about a sequence where it wants a string, which names no version. The
+        # version gate must report this document before that parse runs, and
+        # before the translation of a version it does not read.
+        name:
+          type: [string, "null"]

@@ -1,0 +1,283 @@
+openapi: "3.1.0"
+info:
+  title: Nullable properties
+  version: "1.0.0"
+# The 3.1 spelling of every construct in `nullable.yaml`. The parity test asserts
+# that both documents generate the same code, so each nullable form here is the
+# exact 3.1 counterpart of the 3.0 form there.
+paths:
+  /parity:
+    post:
+      operationId: parity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: [array, "null"]
+              items: { type: [string, "null"] }
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NullableArray"
+  /wrapped:
+    post:
+      operationId: wrapped
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: "#/components/schemas/Plain"
+                - type: "null"
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/Plain"
+                  - type: "null"
+  /direction:
+    post:
+      operationId: exchange
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: "#/components/schemas/DirectionalAlias"
+                - type: "null"
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/DirectionalAlias"
+                  - type: "null"
+components:
+  schemas:
+    DirectionalAlias:
+      anyOf:
+        - $ref: "#/components/schemas/Directional"
+        - type: "null"
+    NullableArray:
+      type: [array, "null"]
+      items: { type: [string, "null"] }
+    Directional:
+      type: [object, "null"]
+      required: [id, secret, value]
+      properties:
+        id: { type: string, readOnly: true }
+        secret: { type: string, writeOnly: true }
+        value: { type: [string, "null"] }
+        next:
+          $ref: "#/components/schemas/Directional"
+    Account:
+      type: object
+      required: [id, deactivated_at, skipped_on]
+      properties:
+        id:
+          type: string
+        skipped_on:
+          type: string
+          format: date
+          x-rust-serde-skip: true
+        deactivated_at:
+          type: [string, "null"]
+          format: date-time
+        renewed_on:
+          type: [string, "null"]
+          format: date
+        nickname:
+          type: string
+        plain:
+          $ref: "#/components/schemas/Plain"
+        plain_state:
+          type: string
+          enum: [active, inactive]
+        patch:
+          type: [string, "null"]
+          minLength: 2
+        bounded:
+          type: [integer, "null"]
+          minimum: 1
+        only_null:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: -1
+        out_of_range:
+          type: [integer, "null"]
+          format: int32
+          maximum: -2147483649
+        labels:
+          type: array
+          uniqueItems: true
+          items:
+            type: [string, "null"]
+        values:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NullableText"
+        nullable_list:
+          type: [array, "null"]
+          minItems: 1
+          items: { type: string }
+        nullable_map:
+          type: [object, "null"]
+          minProperties: 1
+          additionalProperties: { type: string }
+        empty_list:
+          type: [array, "null"]
+          default: []
+          items: { type: string }
+        ignored_default:
+          type: [array, "null"]
+          default: [value]
+          items: { type: string }
+        child:
+          $ref: "#/components/schemas/NullableNode"
+        state:
+          $ref: "#/components/schemas/NullableState"
+        text:
+          $ref: "#/components/schemas/TextAlias"
+        direct_text:
+          $ref: "#/components/schemas/NullableText"
+        wrapped_text:
+          $ref: "#/components/schemas/WrappedText"
+        inline_wrapped_text:
+          anyOf:
+            - anyOf:
+                - $ref: "#/components/schemas/TextAlias"
+                - type: "null"
+            - type: "null"
+        nested_text:
+          anyOf:
+            - anyOf:
+                - { type: [string, "null"], minLength: 2 }
+                - type: "null"
+            - type: "null"
+        nested_plain_text:
+          anyOf:
+            - anyOf:
+                - $ref: "#/components/schemas/PlainText"
+                - type: "null"
+            - type: "null"
+        reference:
+          anyOf:
+            - $ref: "#/components/schemas/Plain"
+            - type: "null"
+        inline:
+          type: [object, "null"]
+          required: [name]
+          properties:
+            name: { type: string }
+        custom:
+          type: [string, "null"]
+          x-rust-type: String
+          minLength: 2
+        skipped:
+          type: [string, "null"]
+          x-rust-serde-skip: true
+        local:
+          type: string
+          x-rust-type: std::time::Instant
+          x-rust-serde-skip: true
+        skipped_default:
+          type: string
+          default: ignored
+          x-rust-serde-skip: true
+        custom_allof:
+          x-rust-type: i64
+          anyOf:
+            - allOf:
+                - $ref: "#/components/schemas/NullableText"
+                - type: string
+                  minLength: 5
+            - type: "null"
+        custom_chain:
+          $ref: "#/components/schemas/CustomChain"
+        fallback:
+          type: [string, "null"]
+          default: fallback
+        enum_default:
+          type: [string, "null"]
+          enum: [null, active]
+          default: active
+        null_default:
+          type: [string, "null"]
+          default: null
+    Plain:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+    PlainText:
+      type: string
+      minLength: 2
+    CustomChain:
+      anyOf:
+        - $ref: "#/components/schemas/CustomAllOf"
+        - type: "null"
+    CustomAllOf:
+      x-rust-type: i64
+      anyOf:
+        - allOf:
+            - $ref: "#/components/schemas/NullableText"
+            - type: string
+              minLength: 5
+        - type: "null"
+    NullableText:
+      type: [string, "null"]
+      minLength: 2
+    TextAlias:
+      $ref: "#/components/schemas/NullableText"
+    WrappedText:
+      anyOf:
+        - $ref: "#/components/schemas/TextAlias"
+        - type: "null"
+    NullableCode:
+      type: [integer, "null"]
+      enum: [null, 1, 2]
+    NullableState:
+      type: [string, "null"]
+      enum: [null, active, inactive]
+      x-enum-varnames: ["Null", Enabled, Disabled]
+    NullableNode:
+      type: [object, "null"]
+      x-rust-name: Node
+      required: [name]
+      properties:
+        name: { type: string }
+        child:
+          $ref: "#/components/schemas/NullableNode"
+    RequiredValues:
+      type: object
+      required: [plain, text, state, node, bounded, defaulted]
+      properties:
+        plain: { type: string }
+        text:
+          $ref: "#/components/schemas/WrappedText"
+        state:
+          $ref: "#/components/schemas/NullableState"
+        node:
+          $ref: "#/components/schemas/NullableNode"
+        bounded:
+          type: [integer, "null"]
+          minimum: 1
+        defaulted:
+          type: [string, "null"]
+          default: value
+    NullableUnion:
+      oneOf:
+        - type: string
+        - type: integer
+        - type: "null"
