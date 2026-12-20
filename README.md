@@ -78,8 +78,9 @@ decisions to support.
 ## Upgrading to 2.0
 
 2.0.0 marks a breaking change that 1.5.8 shipped as a patch release by mistake: the generated code moved from `chrono` to
-`jiff`. Releases 1.5.8 through 1.6.0 are yanked, so a `^1` requirement resolves to 1.5.7, the last release that generates
-`chrono` types. OpenAPI 3.1 support, which 1.6.0 added, is in 2.0.0.
+`jiff`. Releases 1.5.8 through 1.6.0 are yanked from crates.io, so a `^1` requirement resolves to 1.5.7, the last release
+that generates `chrono` types. `cargo install oapi-codegen --version` refuses a yanked version, so a pin to one of those
+releases must move to 2.0.0, or to 1.5.7 to keep `chrono`. OpenAPI 3.1 support, which 1.6.0 added, is in 2.0.0.
 
 Code that uses the generated types needs these changes when it upgrades from 1.5.7 or earlier:
 
@@ -90,7 +91,7 @@ Code that uses the generated types needs these changes when it upgrades from 1.5
 - The generated code needs `jiff` with the features `std` and `serde`, in place of `chrono`. The CLI prints the
   dependency line.
 
-See [Dependencies](docs/configuration.md#dependencies) for how each type reads and writes its values.
+See [Dependencies](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/docs/configuration.md#dependencies) for how each type reads and writes its values.
 
 ## Documentation
 
