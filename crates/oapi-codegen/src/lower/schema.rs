@@ -921,7 +921,7 @@ pub(crate) fn string_format_type(format: &VariantOrUnknownOrEmpty<StringFormat>)
     let ty = match format {
         VariantOrUnknownOrEmpty::Item(StringFormat::Date) => RustType::Date,
         VariantOrUnknownOrEmpty::Item(StringFormat::DateTime) => RustType::DateTime,
-        VariantOrUnknownOrEmpty::Item(StringFormat::Byte) => RustType::Bytes,
+        VariantOrUnknownOrEmpty::Item(StringFormat::Byte) => RustType::Base64,
         VariantOrUnknownOrEmpty::Item(StringFormat::Binary) => RustType::Bytes,
         VariantOrUnknownOrEmpty::Item(StringFormat::Password) => RustType::String,
         VariantOrUnknownOrEmpty::Unknown(name) if name == "uuid" => RustType::Uuid,
@@ -1029,6 +1029,7 @@ fn type_variant_name(ty: &RustType) -> Option<&'static str> {
         RustType::Date => Some("Date"),
         RustType::DateTime => Some("DateTime"),
         RustType::Uuid => Some("Uuid"),
+        RustType::Base64 => Some("Base64"),
         RustType::Bytes => Some("Bytes"),
         _ => None,
     };
@@ -1572,7 +1573,7 @@ components:
         assert!(out.contains("pub day: FullDate"), "{out}");
         assert!(out.contains("pub at: jiff::Timestamp"), "{out}");
         assert!(out.contains("pub id: uuid::Uuid"), "{out}");
-        assert!(out.contains("pub blob: Vec<u8>"), "{out}");
+        assert!(out.contains("pub blob: Base64Bytes"), "{out}");
         assert!(out.contains("pub big: i64"), "{out}");
     }
 

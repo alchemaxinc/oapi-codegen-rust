@@ -409,7 +409,9 @@ pub enum RustType {
     DateTime,
     /// `uuid::Uuid` (`format: uuid`).
     Uuid,
-    /// `Vec<u8>` (`format: byte`/`binary`).
+    /// The generated `Base64Bytes`, bytes written as base64 text (`format: byte`).
+    Base64,
+    /// `Vec<u8>` (`format: binary`).
     Bytes,
     /// `Vec<T>`.
     Vec(Box<RustType>),
@@ -499,6 +501,7 @@ impl RustType {
             RustType::Date => "FullDate".to_owned(),
             RustType::DateTime => "jiff::Timestamp".to_owned(),
             RustType::Uuid => "uuid::Uuid".to_owned(),
+            RustType::Base64 => "Base64Bytes".to_owned(),
             RustType::Bytes => "Vec<u8>".to_owned(),
             RustType::Vec(inner) => format!("Vec<{}>", inner.label()),
             RustType::Map(inner) => format!("std::collections::HashMap<String, {}>", inner.label()),

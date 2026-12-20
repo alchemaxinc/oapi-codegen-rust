@@ -738,7 +738,7 @@ filters remove. An integer whose only constraint is `minimum: 0` becomes an
 unsigned type, which refuses a negative value at every use.
 
 A rule that cannot reach its type is an error, not a silence. A `format` of
-`date`, `date-time`, `uuid`, or `binary` names a type that is no longer a string,
+`date`, `date-time`, `uuid`, `byte`, or `binary` names a type that is no longer a string,
 so a `pattern` there reads nothing once the value is parsed. An `x-rust-type`
 does the same. `minProperties` on a schema that names its properties, and
 `uniqueItems` on a list of models, cannot run either. Each stops the run and

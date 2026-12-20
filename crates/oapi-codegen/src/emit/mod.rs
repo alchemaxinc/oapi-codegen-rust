@@ -113,7 +113,7 @@ pub fn emit_module(module: &Module, server_urls: Option<&ServerUrls>) -> Result<
     // No service, so no direction to narrow the serde traits by, and every model
     // keeps both. The foreign narrowing does apply: a trait a foreign type lacks
     // is unsatisfiable whichever direction the data flows.
-    let mut items = module_items(module, &usage::models_only_derives(module), false, false)?;
+    let mut items = module_items(module, &usage::models_only_derives(module), false, false, false)?;
     items.extend(server_url_items(server_urls)?);
     return render(&items);
 }
@@ -211,6 +211,10 @@ pub fn reserved_type_names(targets: Targets) -> Vec<ReservedTypeName> {
             name: FULL_DATE_NAME,
             description: "`format: date` type",
         },
+        ReservedTypeName {
+            name: BASE64_BYTES_NAME,
+            description: "`format: byte` type",
+        },
     ];
     if targets.server {
         names.push(ReservedTypeName {
@@ -253,6 +257,7 @@ pub fn emit_flat(
         &derives,
         uses_nullable(module, Some(service)),
         uses_full_date(module, Some(service)),
+        uses_base64_bytes(module, Some(service)),
     )?;
     items.extend(server_url_items(server_urls)?);
     for operation in &service.operations {
@@ -283,6 +288,7 @@ fn module_items(
     derives: &HashMap<String, ModelDerives>,
     service_nullable: bool,
     service_full_date: bool,
+    service_base64_bytes: bool,
 ) -> Result<Vec<TokenStream>> {
     let mut items = Vec::with_capacity(module.items.len());
     if service_nullable || uses_nullable(module, None) {
@@ -354,6 +360,9 @@ fn module_items(
     }
     if service_full_date || uses_full_date(module, None) {
         items.push(full_date_item());
+    }
+    if service_base64_bytes || uses_base64_bytes(module, None) {
+        items.push(base64_bytes_item());
     }
     for item in &module.items {
         let set = derives.get(item.name()).copied().unwrap_or_else(ModelDerives::both);
@@ -451,6 +460,95 @@ fn full_date_item() -> TokenStream {
             }
         }
     };
+}
+
+/// The name of the generated `format: byte` type.
+pub const BASE64_BYTES_NAME: &str = "Base64Bytes";
+
+/// The `format: byte` type. A bare `Vec<u8>` reads and writes a JSON array of
+/// numbers, while the format means base64 text.
+fn base64_bytes_item() -> TokenStream {
+    return quote! {
+        /// Bytes that read and write as base64 text, for `format: byte`. It writes
+        /// standard base64 with padding, and it reads it with or without the padding.
+        #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Base64Bytes {
+            bytes: Vec<u8>,
+        }
+
+        impl ::core::str::FromStr for Base64Bytes {
+            type Err = base64::DecodeError;
+
+            fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+                return base64::Engine::decode(&base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT, text)
+                    .map(|bytes| return Self { bytes });
+            }
+        }
+
+        impl ::core::fmt::Display for Base64Bytes {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                return formatter.write_str(&base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &self.bytes,
+                ));
+            }
+        }
+
+        impl ::core::ops::Deref for Base64Bytes {
+            type Target = Vec<u8>;
+
+            fn deref(&self) -> &Self::Target {
+                return &self.bytes;
+            }
+        }
+
+        impl ::core::ops::DerefMut for Base64Bytes {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                return &mut self.bytes;
+            }
+        }
+
+        impl ::core::convert::AsRef<[u8]> for Base64Bytes {
+            fn as_ref(&self) -> &[u8] {
+                return &self.bytes;
+            }
+        }
+
+        impl ::core::convert::From<Vec<u8>> for Base64Bytes {
+            fn from(bytes: Vec<u8>) -> Self {
+                return Self { bytes };
+            }
+        }
+
+        impl ::core::convert::From<Base64Bytes> for Vec<u8> {
+            fn from(bytes: Base64Bytes) -> Self {
+                return bytes.bytes;
+            }
+        }
+
+        impl serde::Serialize for Base64Bytes {
+            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                return serializer.collect_str(self);
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for Base64Bytes {
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+                return text.parse().map_err(serde::de::Error::custom);
+            }
+        }
+    };
+}
+
+pub(crate) fn uses_base64_bytes(module: &Module, service: Option<&Service>) -> bool {
+    return uses_type(module, service, &|ty| return matches!(ty, RustType::Base64));
 }
 
 pub(crate) fn uses_nullable(module: &Module, service: Option<&Service>) -> bool {
@@ -625,6 +723,7 @@ pub(crate) fn emit_type(ty: &RustType) -> Result<TokenStream> {
         RustType::Date => quote! { FullDate },
         RustType::DateTime => quote! { jiff::Timestamp },
         RustType::Uuid => quote! { uuid::Uuid },
+        RustType::Base64 => quote! { Base64Bytes },
         RustType::Bytes => quote! { Vec<u8> },
         RustType::Vec(inner) => {
             let inner = emit_type(inner)?;

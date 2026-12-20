@@ -9,11 +9,83 @@
     reason = "generated code, not first-party source"
 )]
 
+/// Bytes that read and write as base64 text, for `format: byte`. It writes
+/// standard base64 with padding, and it reads it with or without the padding.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Base64Bytes {
+    bytes: Vec<u8>,
+}
+impl ::core::str::FromStr for Base64Bytes {
+    type Err = base64::DecodeError;
+    fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+        return base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT,
+                text,
+            )
+            .map(|bytes| return Self { bytes });
+    }
+}
+impl ::core::fmt::Display for Base64Bytes {
+    fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        return formatter
+            .write_str(
+                &base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &self.bytes,
+                ),
+            );
+    }
+}
+impl ::core::ops::Deref for Base64Bytes {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Self::Target {
+        return &self.bytes;
+    }
+}
+impl ::core::ops::DerefMut for Base64Bytes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        return &mut self.bytes;
+    }
+}
+impl ::core::convert::AsRef<[u8]> for Base64Bytes {
+    fn as_ref(&self) -> &[u8] {
+        return &self.bytes;
+    }
+}
+impl ::core::convert::From<Vec<u8>> for Base64Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        return Self { bytes };
+    }
+}
+impl ::core::convert::From<Base64Bytes> for Vec<u8> {
+    fn from(bytes: Base64Bytes) -> Self {
+        return bytes.bytes;
+    }
+}
+impl serde::Serialize for Base64Bytes {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        return serializer.collect_str(self);
+    }
+}
+impl<'de> serde::Deserialize<'de> for Base64Bytes {
+    fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        return text.parse().map_err(serde::de::Error::custom);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UploadMultipart {
     pub file: Vec<u8>,
     pub description: String,
     pub note: Option<String>,
+    pub checksum: Option<Base64Bytes>,
     pub attempts: i64,
     pub priority: Option<String>,
 }
@@ -43,6 +115,7 @@ where
         let mut file: Option<Vec<u8>> = None;
         let mut description: Option<String> = None;
         let mut note: Option<String> = None;
+        let mut checksum: Option<Base64Bytes> = None;
         let mut attempts: Option<i64> = None;
         let mut priority: Option<String> = None;
         while let Some(field) = multipart
@@ -89,6 +162,27 @@ where
                             );
                         })?;
                     note = Some(value);
+                }
+                Some("checksum") => {
+                    let text = field
+                        .text()
+                        .await
+                        .map_err(|error| {
+                            return (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                error.to_string(),
+                            );
+                        })?;
+                    let value = match text.trim().parse::<Base64Bytes>() {
+                        Ok(parsed) => parsed,
+                        Err(_) => {
+                            return Err((
+                                axum::http::StatusCode::BAD_REQUEST,
+                                "multipart field `checksum` has an invalid value".to_owned(),
+                            ));
+                        }
+                    };
+                    checksum = Some(value);
                 }
                 Some("attempts") => {
                     let text = field
@@ -138,6 +232,7 @@ where
                     "missing required multipart field `description`".to_owned(),
                 ))?,
             note,
+            checksum,
             attempts: attempts
                 .ok_or((
                     axum::http::StatusCode::BAD_REQUEST,

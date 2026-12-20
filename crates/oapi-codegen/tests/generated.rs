@@ -750,7 +750,7 @@ fn date_formats_round_trip_as_rfc_3339() {
             "plain": "text",
             "date": date,
             "date_time": date_time,
-            "byte": [],
+            "byte": "",
             "binary": [],
             "password": "secret",
             "uuid": "00000000-0000-0000-0000-000000000000",
@@ -812,6 +812,40 @@ fn date_formats_round_trip_as_rfc_3339() {
     ] {
         assert!(serde_json::from_str::<Formats>(input).is_err(), "{input}");
     }
+}
+
+#[test]
+fn byte_strings_round_trip_as_base64() {
+    use generated::string_formats::Base64Bytes;
+    use generated::string_formats::StringFormats;
+
+    let formats = |byte: serde_json::Value| {
+        return serde_json::from_value::<StringFormats>(serde_json::json!({
+            "plain": "text",
+            "date": "2024-02-29",
+            "date_time": "2024-02-29T21:30:00Z",
+            "byte": byte,
+            "binary": [],
+            "password": "secret",
+            "uuid": "00000000-0000-0000-0000-000000000000",
+            "email": "a@example.com",
+        }));
+    };
+    for input in ["aGVsbG8=", "aGVsbG8"] {
+        let model = formats(serde_json::json!(input)).expect(input);
+        assert_eq!(model.byte.as_slice(), b"hello", "{input}");
+        let output = serde_json::to_value(&model).expect("serialized payload");
+        assert_eq!(output["byte"], "aGVsbG8=", "{input}");
+    }
+    for input in [serde_json::json!("aGVsbG8*"), serde_json::json!([104_u8, 105_u8])] {
+        assert!(formats(input.clone()).is_err(), "{input}");
+    }
+
+    let bytes = Base64Bytes::from(b"hi".to_vec());
+    assert_eq!(bytes.to_string(), "aGk=");
+    assert_eq!("aGk=".parse::<Base64Bytes>().expect("base64"), bytes);
+    assert_eq!(bytes.len(), 2);
+    assert_eq!(Vec::<u8>::from(bytes), b"hi".to_vec());
 }
 
 #[test]
@@ -1721,6 +1755,7 @@ fn generated_server_handles_multipart_body() {
             let _file: Vec<u8> = body.file;
             let _description: String = body.description;
             let _note: Option<String> = body.note;
+            let _checksum: Option<server_multipart_body::Base64Bytes> = body.checksum;
             let _attempts: i64 = body.attempts;
             let _priority: Option<String> = body.priority;
             return UploadResponse::NoContent;
@@ -2081,6 +2116,7 @@ fn generated_client_encodes_and_decodes_body_shapes() {
     });
 
     {
+        use generated::client_multipart_request::Base64Bytes;
         use generated::client_multipart_request::Client;
         use generated::client_multipart_request::UploadMultipart;
         use generated::client_multipart_request::UploadResponse;
@@ -2089,6 +2125,7 @@ fn generated_client_encodes_and_decodes_body_shapes() {
         let body = UploadMultipart {
             image: b"\x89PNG".to_vec(),
             caption: Some("a cat".to_owned()),
+            checksum: Some(Base64Bytes::from(b"hi".to_vec())),
             attempts: 3,
         };
         match client.upload(body).expect("multipart upload succeeds") {
@@ -2172,6 +2209,11 @@ fn generated_client_encodes_and_decodes_body_shapes() {
     );
     assert!(
         upload_request.contains("name=\"attempts\""),
+        "upload parts: {upload_request}"
+    );
+    // A `format: byte` part is base64 text, not a file part with a filename.
+    assert!(
+        upload_request.contains("name=\"checksum\"\r\n\r\naGk=\r\n"),
         "upload parts: {upload_request}"
     );
 

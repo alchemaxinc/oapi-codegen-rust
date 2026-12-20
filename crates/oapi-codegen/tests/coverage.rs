@@ -863,6 +863,7 @@ const COMBINED_UNSUPPORTED_FIXTURES: &[&str] = &[
     "combined_reserved_name_api",
     "combined_reserved_name_client",
     "combined_reserved_name_client_error",
+    "combined_reserved_name_base64_bytes",
 ];
 
 /// Fixtures for name collisions. The golden-file tests do not cover these,
@@ -2481,6 +2482,7 @@ fn dependency_report_reflects_generated_output() {
         "serde_json",
         "jiff",
         "uuid",
+        "base64",
         "http",
         "axum",
         "axum-extra",
@@ -2532,6 +2534,11 @@ fn reserved_interface_name_collision_fails() {
             "ClientError",
             "client error enum",
         ),
+        (
+            "combined_reserved_name_base64_bytes",
+            "Base64Bytes",
+            "`format: byte` type",
+        ),
     ];
     for (stem, schema_name, artifact) in cases {
         let fixture = dir.join("fixtures").join(format!("{stem}.yaml"));
@@ -2546,6 +2553,23 @@ fn reserved_interface_name_collision_fails() {
             }
             other => panic!("expected TypeNameCollision for `{schema_name}`, got: {other:?}"),
         }
+    }
+}
+
+/// The models-only library call emits the same helper types, so it rejects a
+/// schema named like one, rather than writing the name twice.
+#[test]
+fn models_only_generation_rejects_a_reserved_helper_name() {
+    let fixture = tests_dir()
+        .join("fixtures")
+        .join("combined_reserved_name_base64_bytes.yaml");
+    let err = oapi_codegen::generate_models_string(&fixture).expect_err("expected a collision for `Base64Bytes`");
+    match err {
+        oapi_codegen::Error::TypeNameCollision { name, artifact, .. } => {
+            assert_eq!(name, "Base64Bytes");
+            assert_eq!(artifact, "`format: byte` type");
+        }
+        other => panic!("expected TypeNameCollision for `Base64Bytes`, got: {other:?}"),
     }
 }
 
