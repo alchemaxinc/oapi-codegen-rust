@@ -15,14 +15,14 @@ From this repository's root (e.g., after cloning), try the included bookstore ex
 $ oapi-codegen --config-file examples/bookstore/oapi-codegen-server.yaml examples/bookstore/openapi.yaml
 ✓ wrote generated/restapi.rs and 15 modules beside it
   note: add the crates the generated code references to Cargo.toml:
-      serde = { version = "1.0.229", features = ["derive"] }
-      serde_json = "1.0.154"
+      serde = { version = "1.0.230", features = ["derive"] }
+      serde_json = "1.0.157"
       http = "1.6.0"
       axum = { version = "0.8.9", features = ["multipart"] }
       axum-extra = { version = "0.12.6", features = ["query"] }
       # or:
-      cargo add serde@1.0.229 --features derive
-      cargo add serde_json@1.0.154
+      cargo add serde@1.0.230 --features derive
+      cargo add serde_json@1.0.157
       cargo add http@1.6.0
       cargo add axum@0.8.9 --features multipart
       cargo add axum-extra@0.12.6 --features query
@@ -70,7 +70,7 @@ decisions to support.
 | Version | Status    | Notes                                                                                          |
 | ------- | --------- | ---------------------------------------------------------------------------------------------- |
 | v3.0.0  | Supported | Supported in [`v1.0.0`](https://github.com/alchemaxinc/oapi-codegen-rust/releases/tag/v1.0.0). |
-| v3.1.0  | Planned   | Tracking [here](https://github.com/alchemaxinc/oapi-codegen-rust/issues/65).                   |
+| v3.1.0  | Supported | Supported in [`v1.6.0`](https://github.com/alchemaxinc/oapi-codegen-rust/releases/tag/v1.6.0). |
 | v3.2.0  | Planned   | Tracking [here](https://github.com/alchemaxinc/oapi-codegen-rust/issues/66).                   |
 
 [^openapi-versions]: This table and the tracking issues are maintained automatically by the [OpenAPI version check workflow](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/workflows/check-openapi-versions.yml), which probes the [upstream spec releases](https://github.com/OAI/OpenAPI-Specification/releases) against [`.github/openapi-versions.json`](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/openapi-versions.json).

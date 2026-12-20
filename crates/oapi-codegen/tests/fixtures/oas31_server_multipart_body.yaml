@@ -1,0 +1,41 @@
+openapi: 3.1.0
+info:
+  title: multipart body
+  version: "1"
+# The 3.1 spelling of `server_multipart_body.yaml`. 3.1 writes a raw binary
+# part as a schema with a `contentMediaType` and no `type`, where 3.0 writes
+# `type: string, format: binary`. The parity test asserts that both documents
+# generate the same server.
+paths:
+  /upload:
+    post:
+      operationId: upload
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/UploadRequest"
+      responses:
+        "204":
+          description: The file was stored.
+components:
+  schemas:
+    UploadRequest:
+      type: object
+      required: [file, description, attempts]
+      properties:
+        file:
+          contentMediaType: application/octet-stream
+        description:
+          type: string
+        note:
+          type: string
+        attempts:
+          type: integer
+          format: int64
+        priority:
+          $ref: "#/components/schemas/Priority"
+    Priority:
+      type: string
+      description: A same-document scalar `$ref` field, resolved to `String`.

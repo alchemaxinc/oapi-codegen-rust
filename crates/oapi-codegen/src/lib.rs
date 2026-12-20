@@ -5,11 +5,13 @@
 //! generator, its operations ([`lower::paths`] → [`ir`]), then emit formatted Rust
 //! source ([`emit`]). [`Config`] mirrors `oapi-codegen`'s YAML configuration.
 
+mod catalogue;
 pub mod cli;
 pub mod config;
 mod coverage;
 pub mod deps;
 mod diagnostic;
+mod dialect;
 pub mod emit;
 pub mod error;
 pub mod filter;

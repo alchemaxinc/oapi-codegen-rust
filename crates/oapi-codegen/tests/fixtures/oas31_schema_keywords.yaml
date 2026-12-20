@@ -1,0 +1,83 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+info:
+  title: OpenAPI 3.1 schema keywords
+  summary: Each 3.1 keyword that has a 3.0 form, and the annotations 3.1 adds.
+  version: "1.0.0"
+  license:
+    name: MIT
+    identifier: MIT
+# No `paths`: 3.1 makes the key optional.
+components:
+  schemas:
+    Widget:
+      type: object
+      $comment: The generator reads no comment.
+      required: [kind, id, count, ratio, payload, raw]
+      properties:
+        kind:
+          const: widget
+          description: A `const` is an `enum` of one value.
+        id:
+          type: [integer]
+          format: int64
+          exclusiveMinimum: 0
+        count:
+          type: integer
+          minimum: 1
+          exclusiveMaximum: 100
+        ratio:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+        label:
+          type: [string, "null"]
+          maxLength: 40
+          examples: [alpha, beta]
+        payload:
+          description: "Base64 text, which 3.0 writes as `format: byte`."
+          type: string
+          contentEncoding: base64
+          contentMediaType: application/pdf
+        raw:
+          description: "Raw bytes, which 3.0 writes as `format: binary`."
+          contentMediaType: image/png
+        token:
+          description: Text of a media type, which stays a string.
+          type: string
+          contentMediaType: application/jwt
+        owner:
+          $ref: "#/components/schemas/Owner"
+          description: Who owns the widget. A description beside a `$ref` documents the field.
+        parent:
+          $ref: "#/components/schemas/Widget"
+          title: A sibling that only documents is dropped.
+        previous:
+          anyOf:
+            - $ref: "#/components/schemas/Owner"
+            - type: "null"
+        anything: true
+        tags:
+          type: array
+          items:
+            type: [string, "null"]
+          examples: [[a, null]]
+    Owner:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+    Status:
+      type: [string, "null"]
+      enum: [active, retired, null]
+    Version:
+      oneOf:
+        - type: integer
+        - type: string
+        - type: "null"
+    Opaque:
+      description: A custom type reads a value of several types.
+      x-rust-type: serde_json::Value
+      type: [object, array]

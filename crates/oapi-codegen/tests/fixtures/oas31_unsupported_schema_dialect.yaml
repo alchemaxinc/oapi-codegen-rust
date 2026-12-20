@@ -1,0 +1,9 @@
+openapi: 3.1.0
+info:
+  title: a document that declares another JSON Schema dialect
+  version: "1.0.0"
+jsonSchemaDialect: https://json-schema.org/draft-07/schema
+components:
+  schemas:
+    Widget:
+      type: string

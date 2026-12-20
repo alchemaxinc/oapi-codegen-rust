@@ -1,0 +1,14 @@
+openapi: 3.0.3
+info:
+  title: a 3.0 document that writes a 3.1 keyword
+  version: "1.0.0"
+components:
+  schemas:
+    Widget:
+      type: object
+      properties:
+        # `const` is a 3.1 keyword. The error names that version, because the
+        # remedy is the `openapi:` value and not the spelling.
+        kind:
+          type: string
+          const: widget
