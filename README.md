@@ -75,48 +75,6 @@ decisions to support.
 
 [^openapi-versions]: This table and the tracking issues are maintained automatically by the [OpenAPI version check workflow](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/workflows/check-openapi-versions.yml), which probes the [upstream spec releases](https://github.com/OAI/OpenAPI-Specification/releases) against [`.github/openapi-versions.json`](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/openapi-versions.json).
 
-## Upgrading to 3.0
-
-3.0.0 fixes `format: byte`. Releases before it generated `Vec<u8>` for these strings, which JSON writes as an array of
-numbers. The OpenAPI specification says the value is base64 text. A string with `format: byte` is now `Base64Bytes`, a
-type the generator emits, and it reads and writes base64. A string with `format: binary` stays `Vec<u8>`.
-
-Code that uses a `format: byte` field needs these changes:
-
-- Build the value with `Base64Bytes::from(bytes)` or `bytes.into()`, where `bytes` is a `Vec<u8>`.
-- Read it as a `Vec<u8>` through `Deref`, or take the vector with `Vec::from(value)`.
-- A `oneOf` or `anyOf` member that is a `format: byte` string is now the variant `Base64`. It was `Bytes`, which is now
-  only the name for `format: binary`.
-- The generated code needs `base64` with the feature `std`. The CLI prints the dependency line.
-
-The value on the wire changes too:
-
-- In JSON, a peer that sent or expected an array of numbers must send or expect base64 text.
-- In `multipart/form-data`, a `format: byte` part is now a text part that holds base64. It was a file part with the raw
-  bytes and a file name. Use `format: binary` for a file.
-- A `oneOf` of a `format: byte` string and a plain string is now ambiguous for most text, since much text also reads as
-  base64. Such a value fails to read where the plain string used to win. A `pattern` on the plain string does not help,
-  because a union member's `pattern` is not checked. Use `anyOf`, which accepts a value that matches both, or give the
-  plain string an `enum` of values that do not read as base64.
-
-## Upgrading to 2.0
-
-2.0.0 marks a breaking change that 1.5.8 shipped as a patch release by mistake: the generated code moved from `chrono` to
-`jiff`. Releases 1.5.8 through 1.6.0 are yanked from crates.io, so a `^1` requirement resolves to 1.5.7, the last release
-that generates `chrono` types. `cargo install oapi-codegen --version` refuses a yanked version, so a pin to one of those
-releases must move to 2.0.0, or to 1.5.7 to keep `chrono`. OpenAPI 3.1 support, which 1.6.0 added, is in 2.0.0.
-
-Code that uses the generated types needs these changes when it upgrades from 1.5.7 or earlier:
-
-- A string with `format: date-time` is `jiff::Timestamp`. It was `chrono::DateTime<chrono::Utc>`.
-- A string with `format: date` is `FullDate`, a type the generator emits. It wraps `jiff::civil::Date`. It was
-  `chrono::NaiveDate`. Build one with `FullDate::try_from(date)`, and read one with `jiff::civil::Date::from(full_date)`
-  or by dereferencing it.
-- The generated code needs `jiff` with the features `std` and `serde`, in place of `chrono`. The CLI prints the
-  dependency line.
-
-See [Dependencies](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/docs/configuration.md#dependencies) for how each type reads and writes its values.
-
 ## Documentation
 
 > [!NOTE]  
