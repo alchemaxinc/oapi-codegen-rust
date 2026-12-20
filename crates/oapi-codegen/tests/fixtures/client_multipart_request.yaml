@@ -21,6 +21,9 @@ paths:
                   format: binary
                 caption:
                   type: string
+                checksum:
+                  type: string
+                  format: byte
                 attempts:
                   type: integer
       responses:

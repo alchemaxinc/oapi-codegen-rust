@@ -85,9 +85,18 @@ Code that uses a `format: byte` field needs these changes:
 
 - Build the value with `Base64Bytes::from(bytes)` or `bytes.into()`, where `bytes` is a `Vec<u8>`.
 - Read it as a `Vec<u8>` through `Deref`, or take the vector with `Vec::from(value)`.
+- A `oneOf` or `anyOf` member that is a `format: byte` string is now the variant `Base64`. It was `Bytes`, which is now
+  only the name for `format: binary`.
 - The generated code needs `base64` with the feature `std`. The CLI prints the dependency line.
 
-The value on the wire changes too: a peer that sent or expected an array of numbers must send or expect base64 text.
+The value on the wire changes too:
+
+- In JSON, a peer that sent or expected an array of numbers must send or expect base64 text.
+- In `multipart/form-data`, a `format: byte` part is now a text part that holds base64. It was a file part with the raw
+  bytes and a file name. Use `format: binary` for a file.
+- A `oneOf` of a `format: byte` string and a plain string is now ambiguous for most text, since much text also reads as
+  base64. Such a value fails to read where the plain string used to win. Mark one of the two so that only it can match,
+  for example with a `pattern` on the plain string.
 
 ## Upgrading to 2.0
 

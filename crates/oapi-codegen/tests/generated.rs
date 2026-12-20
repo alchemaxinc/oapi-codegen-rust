@@ -1755,6 +1755,7 @@ fn generated_server_handles_multipart_body() {
             let _file: Vec<u8> = body.file;
             let _description: String = body.description;
             let _note: Option<String> = body.note;
+            let _checksum: Option<server_multipart_body::Base64Bytes> = body.checksum;
             let _attempts: i64 = body.attempts;
             let _priority: Option<String> = body.priority;
             return UploadResponse::NoContent;
@@ -2115,6 +2116,7 @@ fn generated_client_encodes_and_decodes_body_shapes() {
     });
 
     {
+        use generated::client_multipart_request::Base64Bytes;
         use generated::client_multipart_request::Client;
         use generated::client_multipart_request::UploadMultipart;
         use generated::client_multipart_request::UploadResponse;
@@ -2123,6 +2125,7 @@ fn generated_client_encodes_and_decodes_body_shapes() {
         let body = UploadMultipart {
             image: b"\x89PNG".to_vec(),
             caption: Some("a cat".to_owned()),
+            checksum: Some(Base64Bytes::from(b"hi".to_vec())),
             attempts: 3,
         };
         match client.upload(body).expect("multipart upload succeeds") {
@@ -2206,6 +2209,11 @@ fn generated_client_encodes_and_decodes_body_shapes() {
     );
     assert!(
         upload_request.contains("name=\"attempts\""),
+        "upload parts: {upload_request}"
+    );
+    // A `format: byte` part is base64 text, not a file part with a filename.
+    assert!(
+        upload_request.contains("name=\"checksum\"\r\n\r\naGk=\r\n"),
         "upload parts: {upload_request}"
     );
 

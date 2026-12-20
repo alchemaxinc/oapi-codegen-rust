@@ -1281,8 +1281,8 @@ impl Lowerer<'_> {
     /// Lower a multipart object's properties into [`MultipartField`]s: a field is
     /// `Option<..>` when it is not `required` or its schema is `nullable`, and
     /// its identifier is the property's `snake_case` name. Each property must
-    /// resolve to a scalar (a binary/`byte` string becomes a `Vec<u8>` file
-    /// field). a same-document `$ref` is resolved first. Non-scalar properties
+    /// resolve to a scalar (a `binary` string becomes a `Vec<u8>` file
+    /// field, and a `byte` string a base64 text part). a same-document `$ref` is resolved first. Non-scalar properties
     /// (nested objects/arrays) and cross-file `$ref` properties are rejected.
     fn lower_multipart_fields(&self, path: &str, method: &str, object: &ObjectType) -> Result<Vec<MultipartField>> {
         let mut fields = Vec::with_capacity(object.properties.len());

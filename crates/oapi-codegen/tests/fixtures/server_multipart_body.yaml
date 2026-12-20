@@ -28,6 +28,9 @@ components:
           type: string
         note:
           type: string
+        checksum:
+          type: string
+          format: byte
         attempts:
           type: integer
           format: int64

@@ -198,7 +198,7 @@ pub fn required_dependencies(code: &str) -> Vec<Dependency> {
     if has("uuid::") {
         deps.push(with_features("uuid", true, vec!["serde"]));
     }
-    if has("base64::") {
+    if has("base64::engine::") {
         deps.push(with_features("base64", false, vec!["std"]));
     }
     if has("regex::") {

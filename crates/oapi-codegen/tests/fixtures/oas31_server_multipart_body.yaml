@@ -31,6 +31,9 @@ components:
           type: string
         note:
           type: string
+        checksum:
+          type: string
+          contentEncoding: base64
         attempts:
           type: integer
           format: int64

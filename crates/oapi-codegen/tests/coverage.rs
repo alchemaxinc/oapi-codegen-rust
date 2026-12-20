@@ -863,6 +863,7 @@ const COMBINED_UNSUPPORTED_FIXTURES: &[&str] = &[
     "combined_reserved_name_api",
     "combined_reserved_name_client",
     "combined_reserved_name_client_error",
+    "combined_reserved_name_base64_bytes",
 ];
 
 /// Fixtures for name collisions. The golden-file tests do not cover these,
@@ -2532,6 +2533,11 @@ fn reserved_interface_name_collision_fails() {
             "combined_reserved_name_client_error",
             "ClientError",
             "client error enum",
+        ),
+        (
+            "combined_reserved_name_base64_bytes",
+            "Base64Bytes",
+            "`format: byte` type",
         ),
     ];
     for (stem, schema_name, artifact) in cases {

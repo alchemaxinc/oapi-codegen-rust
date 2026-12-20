@@ -90,7 +90,8 @@ The generated code needs `jiff` with the features `std` and `serde`. It does not
 need the default features of `jiff`.
 
 A string with `format: byte` becomes `Base64Bytes`. The generator emits this
-type in the file and reserves its name only when a schema uses a byte string.
+type in the file and reserves its name only when a schema, parameter, body, or
+multipart part uses a byte string.
 `Base64Bytes` holds a `Vec<u8>` and reads and writes it as base64 text. It
 writes standard base64 with padding, such as `aGVsbG8=`, and it reads that form
 with or without the padding. It rejects a JSON array of numbers. It implements
