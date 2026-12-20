@@ -2556,6 +2556,23 @@ fn reserved_interface_name_collision_fails() {
     }
 }
 
+/// The models-only library call emits the same helper types, so it rejects a
+/// schema named like one, rather than writing the name twice.
+#[test]
+fn models_only_generation_rejects_a_reserved_helper_name() {
+    let fixture = tests_dir()
+        .join("fixtures")
+        .join("combined_reserved_name_base64_bytes.yaml");
+    let err = oapi_codegen::generate_models_string(&fixture).expect_err("expected a collision for `Base64Bytes`");
+    match err {
+        oapi_codegen::Error::TypeNameCollision { name, artifact, .. } => {
+            assert_eq!(name, "Base64Bytes");
+            assert_eq!(artifact, "`format: byte` type");
+        }
+        other => panic!("expected TypeNameCollision for `Base64Bytes`, got: {other:?}"),
+    }
+}
+
 /// A reserved name is only reserved when its target is requested: the
 /// server-only `Api` trait must not block a schema named `Api` in a
 /// client-only generation.

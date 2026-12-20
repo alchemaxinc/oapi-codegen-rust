@@ -157,22 +157,29 @@ fn lower_spec(spec_path: &Path, config: &Config) -> Result<Lowered> {
     lower::split_by_direction(&mut module, None);
     names.check_emitted(&module)?;
     lower::check_duplicate_models(&module)?;
-    let mut reserved = emit::reserved_type_names(emit::Targets::default());
-    if !emit::uses_nullable(&module, None) {
-        reserved.retain(|name| return name.name != "Nullable");
-    }
-    if !emit::uses_full_date(&module, None) {
-        reserved.retain(|name| return name.name != emit::FULL_DATE_NAME);
-    }
-    if !emit::uses_base64_bytes(&module, None) {
-        reserved.retain(|name| return name.name != emit::BASE64_BYTES_NAME);
-    }
-    if !reserved.is_empty() {
-        lower::check_type_name_collisions(&Service::default(), &module, &reserved)?;
-    }
+    check_models_reserved_names(&module)?;
     lower::check_prelude_shadowing(&module, emit::Targets::default())?;
     lower::box_recursive_types(&mut module)?;
     return Ok(Lowered::Models { module, server_urls });
+}
+
+/// Reject a schema named like a helper type that models-only output emits:
+/// `Nullable`, `FullDate`, or `Base64Bytes`, each only when the module uses it.
+fn check_models_reserved_names(module: &Module) -> Result<()> {
+    let mut reserved = emit::reserved_type_names(emit::Targets::default());
+    if !emit::uses_nullable(module, None) {
+        reserved.retain(|name| return name.name != "Nullable");
+    }
+    if !emit::uses_full_date(module, None) {
+        reserved.retain(|name| return name.name != emit::FULL_DATE_NAME);
+    }
+    if !emit::uses_base64_bytes(module, None) {
+        reserved.retain(|name| return name.name != emit::BASE64_BYTES_NAME);
+    }
+    if !reserved.is_empty() {
+        lower::check_type_name_collisions(&Service::default(), module, &reserved)?;
+    }
+    return Ok(());
 }
 
 /// Generate Rust from a spec file according to `configuration`, returning the source.
@@ -260,6 +267,7 @@ pub fn generate_models_string(spec_path: &Path) -> Result<String> {
     // Every schema becomes an item here, so every collision reaches the file.
     names.check_emitted(&module)?;
     lower::check_duplicate_models(&module)?;
+    check_models_reserved_names(&module)?;
     lower::check_prelude_shadowing(&module, emit::Targets::default())?;
     lower::box_recursive_types(&mut module)?;
     let code = emit::emit_module(&module, None)?;
