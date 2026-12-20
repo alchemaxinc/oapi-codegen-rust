@@ -75,6 +75,20 @@ decisions to support.
 
 [^openapi-versions]: This table and the tracking issues are maintained automatically by the [OpenAPI version check workflow](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/workflows/check-openapi-versions.yml), which probes the [upstream spec releases](https://github.com/OAI/OpenAPI-Specification/releases) against [`.github/openapi-versions.json`](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/openapi-versions.json).
 
+## Upgrading to 3.0
+
+3.0.0 fixes `format: byte`. Releases before it generated `Vec<u8>` for these strings, which JSON writes as an array of
+numbers. The OpenAPI specification says the value is base64 text. A string with `format: byte` is now `Base64Bytes`, a
+type the generator emits, and it reads and writes base64. A string with `format: binary` stays `Vec<u8>`.
+
+Code that uses a `format: byte` field needs these changes:
+
+- Build the value with `Base64Bytes::from(bytes)` or `bytes.into()`, where `bytes` is a `Vec<u8>`.
+- Read it as a `Vec<u8>` through `Deref`, or take the vector with `Vec::from(value)`.
+- The generated code needs `base64` with the feature `std`. The CLI prints the dependency line.
+
+The value on the wire changes too: a peer that sent or expected an array of numbers must send or expect base64 text.
+
 ## Upgrading to 2.0
 
 2.0.0 marks a breaking change that 1.5.8 shipped as a patch release by mistake: the generated code moved from `chrono` to

@@ -70,8 +70,9 @@ match the versions the generated code is built and tested against.
 The set is per generated file. For example, a models-only file typically needs
 only `serde`; an axum server also needs `axum`, `http`, and (with query or cookie
 parameters) `axum-extra`; a `reqwest` client needs `reqwest`, `percent-encoding`,
-and, for form responses, `serde_urlencoded`. `jiff`, `uuid`, and `serde_json`
-are added when the schemas use dates, UUIDs, or free-form values.
+and, for form responses, `serde_urlencoded`. `jiff`, `uuid`, `base64`, and
+`serde_json` are added when the schemas use dates, UUIDs, byte strings, or
+free-form values.
 
 A string with `format: date` becomes `FullDate`. The generator emits this type
 in the file and reserves its name only when a schema or parameter uses a date.
@@ -87,6 +88,18 @@ It rejects instants late on 9999-12-31 UTC, such as `9999-12-31T23:59:59Z`.
 
 The generated code needs `jiff` with the features `std` and `serde`. It does not
 need the default features of `jiff`.
+
+A string with `format: byte` becomes `Base64Bytes`. The generator emits this
+type in the file and reserves its name only when a schema uses a byte string.
+`Base64Bytes` holds a `Vec<u8>` and reads and writes it as base64 text. It
+writes standard base64 with padding, such as `aGVsbG8=`, and it reads that form
+with or without the padding. It rejects a JSON array of numbers. It implements
+`Deref` and `DerefMut` to `Vec<u8>`, `AsRef<[u8]>`, `Display`, and `FromStr`.
+It converts from and to `Vec<u8>` with `From`. It needs `base64` with the
+feature `std` and without the default features.
+
+A string with `format: binary` stays `Vec<u8>`. It is meant for raw bodies and
+file parts, not for JSON text.
 
 ### `output-options`
 

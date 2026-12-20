@@ -849,6 +849,7 @@ dependencies = [
  "anstream",
  "axum",
  "axum-extra",
+ "base64",
  "clap",
  "clap-markdown",
  "http",

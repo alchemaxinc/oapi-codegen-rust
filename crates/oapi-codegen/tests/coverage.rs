@@ -2481,6 +2481,7 @@ fn dependency_report_reflects_generated_output() {
         "serde_json",
         "jiff",
         "uuid",
+        "base64",
         "http",
         "axum",
         "axum-extra",

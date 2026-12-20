@@ -95,3 +95,6 @@ components:
           format: double
         note:
           type: string
+        receipt:
+          type: string
+          format: byte

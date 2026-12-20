@@ -201,14 +201,14 @@ components:
 A `oneOf` becomes a tag-free enum. An `anyOf` becomes a JSON wrapper
 with typed accessors. Each alternative gets a name from the first applicable rule:
 
-| Member                                          | Variant name                                                                                                |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| A `$ref` with a discriminator mapping           | The first mapping key for that reference                                                                    |
-| Carries `x-rust-name`                           | The name it gives                                                                                           |
-| A `$ref`                                        | The name of the type it points to                                                                           |
-| A string `enum` of one value                    | That value                                                                                                  |
-| An inline member that hoists no type of its own | The type it holds: `String`, `I32`, `I64`, `U32`, `U64`, `F64`, `Bool`, `Date`, `DateTime`, `Uuid`, `Bytes` |
-| Any other inline member                         | None. Generation stops.                                                                                     |
+| Member                                          | Variant name                                                                                                          |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| A `$ref` with a discriminator mapping           | The first mapping key for that reference                                                                              |
+| Carries `x-rust-name`                           | The name it gives                                                                                                     |
+| A `$ref`                                        | The name of the type it points to                                                                                     |
+| A string `enum` of one value                    | That value                                                                                                            |
+| An inline member that hoists no type of its own | The type it holds: `String`, `I32`, `I64`, `U32`, `U64`, `F64`, `Bool`, `Date`, `DateTime`, `Uuid`, `Base64`, `Bytes` |
+| Any other inline member                         | None. Generation stops.                                                                                               |
 
 A member that hoists no type takes the name of its Rust type.
 Repeated alternative names receive numeric suffixes.

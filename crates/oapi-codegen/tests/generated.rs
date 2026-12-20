@@ -750,7 +750,7 @@ fn date_formats_round_trip_as_rfc_3339() {
             "plain": "text",
             "date": date,
             "date_time": date_time,
-            "byte": [],
+            "byte": "",
             "binary": [],
             "password": "secret",
             "uuid": "00000000-0000-0000-0000-000000000000",
@@ -812,6 +812,40 @@ fn date_formats_round_trip_as_rfc_3339() {
     ] {
         assert!(serde_json::from_str::<Formats>(input).is_err(), "{input}");
     }
+}
+
+#[test]
+fn byte_strings_round_trip_as_base64() {
+    use generated::string_formats::Base64Bytes;
+    use generated::string_formats::StringFormats;
+
+    let formats = |byte: serde_json::Value| {
+        return serde_json::from_value::<StringFormats>(serde_json::json!({
+            "plain": "text",
+            "date": "2024-02-29",
+            "date_time": "2024-02-29T21:30:00Z",
+            "byte": byte,
+            "binary": [],
+            "password": "secret",
+            "uuid": "00000000-0000-0000-0000-000000000000",
+            "email": "a@example.com",
+        }));
+    };
+    for input in ["aGVsbG8=", "aGVsbG8"] {
+        let model = formats(serde_json::json!(input)).expect(input);
+        assert_eq!(model.byte.as_slice(), b"hello", "{input}");
+        let output = serde_json::to_value(&model).expect("serialized payload");
+        assert_eq!(output["byte"], "aGVsbG8=", "{input}");
+    }
+    for input in [serde_json::json!("aGVsbG8*"), serde_json::json!([104_u8, 105_u8])] {
+        assert!(formats(input.clone()).is_err(), "{input}");
+    }
+
+    let bytes = Base64Bytes::from(b"hi".to_vec());
+    assert_eq!(bytes.to_string(), "aGk=");
+    assert_eq!("aGk=".parse::<Base64Bytes>().expect("base64"), bytes);
+    assert_eq!(bytes.len(), 2);
+    assert_eq!(Vec::<u8>::from(bytes), b"hi".to_vec());
 }
 
 #[test]

@@ -712,7 +712,7 @@ impl Lowerer<'_> {
                 reason: format!("{kind_label} `{name}` must be a scalar"),
             };
         })?;
-        if matches!(ty, RustType::Bytes) {
+        if matches!(ty, RustType::Bytes | RustType::Base64) {
             return Err(Error::UnsupportedOperation {
                 method: method.to_owned(),
                 path: path.to_owned(),
@@ -827,7 +827,7 @@ impl Lowerer<'_> {
                 reason: format!("cookie parameter `{name}` must be a scalar"),
             };
         })?;
-        if matches!(ty, RustType::Bytes) {
+        if matches!(ty, RustType::Bytes | RustType::Base64) {
             return Err(Error::UnsupportedOperation {
                 method: method.to_owned(),
                 path: path.to_owned(),

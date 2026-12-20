@@ -93,6 +93,77 @@ impl<'de> serde::Deserialize<'de> for FullDate {
     }
 }
 
+/// Bytes that read and write as base64 text, for `format: byte`. It writes
+/// standard base64 with padding, and it reads it with or without the padding.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Base64Bytes {
+    bytes: Vec<u8>,
+}
+impl ::core::str::FromStr for Base64Bytes {
+    type Err = base64::DecodeError;
+    fn from_str(text: &str) -> ::core::result::Result<Self, Self::Err> {
+        return base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT,
+                text,
+            )
+            .map(|bytes| return Self { bytes });
+    }
+}
+impl ::core::fmt::Display for Base64Bytes {
+    fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        return formatter
+            .write_str(
+                &base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &self.bytes,
+                ),
+            );
+    }
+}
+impl ::core::ops::Deref for Base64Bytes {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Self::Target {
+        return &self.bytes;
+    }
+}
+impl ::core::ops::DerefMut for Base64Bytes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        return &mut self.bytes;
+    }
+}
+impl ::core::convert::AsRef<[u8]> for Base64Bytes {
+    fn as_ref(&self) -> &[u8] {
+        return &self.bytes;
+    }
+}
+impl ::core::convert::From<Vec<u8>> for Base64Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        return Self { bytes };
+    }
+}
+impl ::core::convert::From<Base64Bytes> for Vec<u8> {
+    fn from(bytes: Base64Bytes) -> Self {
+        return bytes.bytes;
+    }
+}
+impl serde::Serialize for Base64Bytes {
+    fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        return serializer.collect_str(self);
+    }
+}
+impl<'de> serde::Deserialize<'de> for Base64Bytes {
+    fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        return text.parse().map_err(serde::de::Error::custom);
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Order {
     pub id: String,
@@ -103,6 +174,12 @@ pub struct Order {
         default
     )]
     pub note: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "Order::validate_receipt",
+        default
+    )]
+    pub receipt: Option<Base64Bytes>,
 }
 impl Order {
     /// The rules the document gives `note`, checked on the way in.
@@ -113,6 +190,18 @@ impl Order {
         D: serde::Deserializer<'de>,
     {
         let value = Some(<String as serde::Deserialize>::deserialize(deserializer)?);
+        return Ok(value);
+    }
+    /// The rules the document gives `receipt`, checked on the way in.
+    fn validate_receipt<'de, D>(
+        deserializer: D,
+    ) -> ::core::result::Result<Option<Base64Bytes>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Some(
+            <Base64Bytes as serde::Deserialize>::deserialize(deserializer)?,
+        );
         return Ok(value);
     }
 }

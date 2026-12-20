@@ -76,6 +76,7 @@ pub fn emit_package(
         &derives,
         super::uses_nullable(module, Some(service)),
         super::uses_full_date(module, Some(service)),
+        super::uses_base64_bytes(module, Some(service)),
     )?;
     let has_models = !models.is_empty();
     package.add(MODELS, models)?;

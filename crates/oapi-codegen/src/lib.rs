@@ -140,6 +140,9 @@ fn lower_spec(spec_path: &Path, config: &Config) -> Result<Lowered> {
         if !emit::uses_full_date(&module, Some(&service)) {
             reserved.retain(|name| return name.name != emit::FULL_DATE_NAME);
         }
+        if !emit::uses_base64_bytes(&module, Some(&service)) {
+            reserved.retain(|name| return name.name != emit::BASE64_BYTES_NAME);
+        }
         lower::check_type_name_collisions(&service, &module, &reserved)?;
         lower::check_prelude_shadowing(&module, targets)?;
         return Ok(Lowered::Service {
@@ -160,6 +163,9 @@ fn lower_spec(spec_path: &Path, config: &Config) -> Result<Lowered> {
     }
     if !emit::uses_full_date(&module, None) {
         reserved.retain(|name| return name.name != emit::FULL_DATE_NAME);
+    }
+    if !emit::uses_base64_bytes(&module, None) {
+        reserved.retain(|name| return name.name != emit::BASE64_BYTES_NAME);
     }
     if !reserved.is_empty() {
         lower::check_type_name_collisions(&Service::default(), &module, &reserved)?;
