@@ -95,8 +95,9 @@ The value on the wire changes too:
 - In `multipart/form-data`, a `format: byte` part is now a text part that holds base64. It was a file part with the raw
   bytes and a file name. Use `format: binary` for a file.
 - A `oneOf` of a `format: byte` string and a plain string is now ambiguous for most text, since much text also reads as
-  base64. Such a value fails to read where the plain string used to win. Mark one of the two so that only it can match,
-  for example with a `pattern` on the plain string.
+  base64. Such a value fails to read where the plain string used to win. A `pattern` on the plain string does not help,
+  because a union member's `pattern` is not checked. Use `anyOf`, which accepts a value that matches both, or give the
+  plain string an `enum` of values that do not read as base64.
 
 ## Upgrading to 2.0
 
