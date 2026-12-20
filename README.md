@@ -70,10 +70,27 @@ decisions to support.
 | Version | Status    | Notes                                                                                          |
 | ------- | --------- | ---------------------------------------------------------------------------------------------- |
 | v3.0.0  | Supported | Supported in [`v1.0.0`](https://github.com/alchemaxinc/oapi-codegen-rust/releases/tag/v1.0.0). |
-| v3.1.0  | Supported | Supported in [`v1.6.0`](https://github.com/alchemaxinc/oapi-codegen-rust/releases/tag/v1.6.0). |
+| v3.1.0  | Supported | Supported in [`v2.0.0`](https://github.com/alchemaxinc/oapi-codegen-rust/releases/tag/v2.0.0). |
 | v3.2.0  | Planned   | Tracking [here](https://github.com/alchemaxinc/oapi-codegen-rust/issues/66).                   |
 
 [^openapi-versions]: This table and the tracking issues are maintained automatically by the [OpenAPI version check workflow](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/workflows/check-openapi-versions.yml), which probes the [upstream spec releases](https://github.com/OAI/OpenAPI-Specification/releases) against [`.github/openapi-versions.json`](https://github.com/alchemaxinc/oapi-codegen-rust/blob/main/.github/openapi-versions.json).
+
+## Upgrading to 2.0
+
+2.0.0 marks a breaking change that 1.5.8 shipped as a patch release by mistake: the generated code moved from `chrono` to
+`jiff`. Releases 1.5.8 through 1.6.0 are yanked, so a `^1` requirement resolves to 1.5.7, the last release that generates
+`chrono` types. OpenAPI 3.1 support, which 1.6.0 added, is in 2.0.0.
+
+Code that uses the generated types needs these changes when it upgrades from 1.5.7 or earlier:
+
+- A string with `format: date-time` is `jiff::Timestamp`. It was `chrono::DateTime<chrono::Utc>`.
+- A string with `format: date` is `FullDate`, a type the generator emits. It wraps `jiff::civil::Date`. It was
+  `chrono::NaiveDate`. Build one with `FullDate::try_from(date)`, and read one with `jiff::civil::Date::from(full_date)`
+  or by dereferencing it.
+- The generated code needs `jiff` with the features `std` and `serde`, in place of `chrono`. The CLI prints the
+  dependency line.
+
+See [Dependencies](docs/configuration.md#dependencies) for how each type reads and writes its values.
 
 ## Documentation
 
