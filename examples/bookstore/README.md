@@ -28,13 +28,13 @@ $ oapi-codegen --config-file oapi-codegen-server.yaml openapi.yaml
       serde_json = "1.0.157"
       http = "1.6.0"
       axum = { version = "0.8.9", features = ["multipart"] }
-      axum-extra = { version = "0.12.6", features = ["query"] }
+      axum-extra = { version = "0.12.7", features = ["query"] }
       # or:
       cargo add serde@1.0.230 --features derive
       cargo add serde_json@1.0.157
       cargo add http@1.6.0
       cargo add axum@0.8.9 --features multipart
-      cargo add axum-extra@0.12.6 --features query
+      cargo add axum-extra@0.12.7 --features query
 
 $ oapi-codegen --config-file oapi-codegen-client.yaml openapi.yaml
 ✓ wrote generated/restclient.rs and 14 modules beside it
